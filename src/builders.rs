@@ -302,9 +302,13 @@ fn admin_secret_name(keycloak: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use hegel::TestCase;
+    use hegel::generators as gs;
     use serde::de::DeserializeOwned;
 
     use super::*;
+    use crate::crd::{IngressSpec as KcIngressSpec, Truststore, TruststoreSource, ValueOrSecret};
+    use crate::options::tests::keycloak_spec;
 
     // The expected objects were written from the upstream 26.8.4 dependent resources, and are
     // compared as the Kubernetes types.
@@ -516,5 +520,112 @@ mod tests {
         for (keycloak, expected) in cases {
             assert_eq!(admin_secret_name(keycloak), expected);
         }
+    }
+
+    /// The options generator's spec, plus the fields only the builders read.
+    #[hegel::composite]
+    fn any_keycloak(tc: &TestCase) -> Keycloak {
+        let mut spec = tc.draw(keycloak_spec());
+        spec.instances = tc.draw(gs::optional(gs::integers()));
+        spec.image = tc.draw(gs::optional(gs::text()));
+        spec.ingress = tc.draw(gs::booleans()).then(|| KcIngressSpec {
+            enabled: tc.draw(gs::optional(gs::booleans())),
+            class_name: tc.draw(gs::optional(gs::text())),
+            tls_secret: tc.draw(gs::optional(gs::text())),
+            annotations: tc
+                .draw(gs::hashmaps(gs::text(), gs::text()))
+                .into_iter()
+                .collect(),
+            labels: tc
+                .draw(gs::hashmaps(gs::text(), gs::text()))
+                .into_iter()
+                .collect(),
+        });
+        for name in tc.draw(gs::vecs(gs::text())) {
+            let source = Some(TruststoreSource {
+                name: tc.draw(gs::text()),
+                optional: tc.draw(gs::optional(gs::booleans())),
+            });
+            let (secret, config_map) = if tc.draw(gs::booleans()) {
+                (source, None)
+            } else {
+                (None, source)
+            };
+            let truststore = Truststore {
+                name: None,
+                secret,
+                config_map,
+            };
+            spec.truststores.insert(name, truststore);
+        }
+        // What the builders branch on, which random names and text seldom hit.
+        let given = [
+            ("legacy-observability-interface", "true"),
+            ("http-management-health-enabled", "false"),
+            ("http-management-scheme", "http"),
+            ("http-relative-path", "/auth"),
+            ("metrics-enabled", "true"),
+        ];
+        if tc.draw(gs::booleans()) {
+            let (name, value) = tc.draw(gs::sampled_from(given.to_vec()));
+            let source = if tc.draw(gs::booleans()) {
+                ValueSource::Value(value.into())
+            } else {
+                ValueSource::Secret(Default::default())
+            };
+            spec.additional_options.push(ValueOrSecret {
+                name: name.into(),
+                source,
+            });
+        }
+        if tc.draw(gs::booleans()) {
+            spec.env.push(ValueOrSecret {
+                name: "KC_TRACING_RESOURCE_ATTRIBUTES".into(),
+                source: ValueSource::Value("b=2,a=1,c=3".into()),
+            });
+        }
+        if let Some(features) = &mut spec.features
+            && tc.draw(gs::booleans())
+        {
+            features.enabled.push("multi-site".into());
+        }
+        if let Some(hostname) = &mut spec.hostname
+            && tc.draw(gs::booleans())
+        {
+            hostname.hostname = Some("https://keycloak.example.test:8443/auth".into());
+        }
+        let mut kc = Keycloak::new("example", spec);
+        kc.metadata.namespace = Some("sso".into());
+        kc
+    }
+
+    /// Everything built from `kc`, as written to the API server, without the random password.
+    fn serialized(kc: &Keycloak, hashes: &BTreeMap<String, String>) -> String {
+        let mut secret = build_admin_secret(kc);
+        secret.data.as_mut().unwrap().remove("password");
+        let set = build_statefulset(kc, hashes).map_err(|error| error.to_string());
+        serde_json::to_string(&(
+            secret,
+            <[Service; 2]>::from(build_services(kc)),
+            set,
+            build_ingress(kc),
+            build_network_policy(kc),
+        ))
+        .unwrap()
+    }
+
+    // Intent: plan step 3, "serialization is deterministic". The second resource is the first as it
+    // comes back from the API server.
+    #[hegel::test(test_cases = 500)]
+    fn built_objects_serialize_the_same_every_time(tc: TestCase) {
+        let kc = tc.draw(any_keycloak());
+        let hashes: BTreeMap<String, String> = tc
+            .draw(gs::hashmaps(gs::text(), gs::text()))
+            .into_iter()
+            .collect();
+        let read_back: Keycloak =
+            serde_json::from_str(&serde_json::to_string(&kc).unwrap()).unwrap();
+
+        assert_eq!(serialized(&kc, &hashes), serialized(&read_back, &hashes));
     }
 }

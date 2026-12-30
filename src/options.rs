@@ -213,7 +213,7 @@ fn env_var(name: String, source: &ValueSource) -> EnvVar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hegel::TestCase;
     use hegel::generators as gs;
     use k8s_openapi::api::core::v1::{ConfigMapKeySelector, SecretKeySelector};
@@ -424,7 +424,7 @@ mod tests {
 
     /// Any spec, as far as options go: the fields that yield none stay unset.
     #[hegel::composite]
-    fn keycloak_spec(tc: &TestCase) -> KeycloakSpec {
+    pub(crate) fn keycloak_spec(tc: &TestCase) -> KeycloakSpec {
         // The switches first, then the fields that belong to each, so a failure shrinks cleanly.
         let tls_enabled = tc.draw(gs::booleans());
         let db_set = tc.draw(gs::booleans());

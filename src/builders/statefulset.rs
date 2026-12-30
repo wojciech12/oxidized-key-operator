@@ -419,6 +419,11 @@ fn add_telemetry(env: &mut Vec<EnvVar>, name: &str, namespace: &str) {
 
 #[cfg(test)]
 mod tests {
+    use hegel::TestCase;
+    use hegel::generators as gs;
+    use k8s_openapi::ByteString;
+
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
     use super::*;
     use crate::builders::tests::{keycloak, typed};
@@ -549,5 +554,56 @@ mod tests {
             secret_hash(&secret),
             "ba3b27ff42274af9b5c4178c3c8c41309639ca29a17a82be6d3e9f40057673de"
         );
+    }
+
+    #[hegel::composite]
+    fn secret_data(tc: &TestCase) -> BTreeMap<String, ByteString> {
+        tc.draw(gs::hashmaps(gs::text(), gs::binary()))
+            .into_iter()
+            .map(|(key, value)| (key, ByteString(value)))
+            .collect()
+    }
+
+    // Intent: plan step 3, "a secret hash changes when and only when its Secret data changes".
+    #[hegel::test(test_cases = 1000)]
+    fn secret_hash_changes_with_the_data_alone(tc: TestCase) {
+        let before = tc.draw(secret_data());
+        // Half of the time one edit of the same data, where a weak hash would miss the change.
+        let after = if tc.draw(gs::booleans()) {
+            let mut after = before.clone();
+            let key = match before.is_empty() || tc.draw(gs::booleans()) {
+                true => tc.draw(gs::text()),
+                false => tc.draw(gs::sampled_from(before.keys().cloned().collect::<Vec<_>>())),
+            };
+            match tc.draw(gs::optional(gs::binary())) {
+                Some(value) => {
+                    after.insert(key, ByteString(value));
+                }
+                // The same value under another key.
+                None => {
+                    if let Some(value) = after.remove(&key) {
+                        after.insert(tc.draw(gs::text()), value);
+                    }
+                }
+            }
+            after
+        } else {
+            tc.draw(secret_data())
+        };
+        // Everything but the data is drawn anew for each.
+        let secret = |data: &BTreeMap<String, ByteString>| Secret {
+            metadata: ObjectMeta {
+                name: tc.draw(gs::optional(gs::text())),
+                resource_version: tc.draw(gs::optional(gs::text())),
+                ..Default::default()
+            },
+            type_: tc.draw(gs::optional(gs::text())),
+            data: Some(data.clone()),
+            ..Default::default()
+        };
+        let old = secret(&before);
+        let new = secret(&after);
+
+        assert_eq!(secret_hash(&old) == secret_hash(&new), before == after);
     }
 }
