@@ -50,7 +50,9 @@ The `Keycloak` resource supports these twelve of the 31 upstream spec fields:
 - `env`
 - `unsupported` (`podTemplate`)
 
-The operator installs its own CRD, so the API server refuses any field the CRD does not declare. An official example that uses another field, such as `proxy`, or the `v2alpha1` version does not apply unchanged. Examples in this repository are written with these fields only. The plan does not promise unmodified upstream manifests.
+The operator installs its own CRD, so a field the CRD does not declare is not stored. Under strict field validation, which kubectl uses by default, the API server refuses such a field. Without it, the server drops the field and returns a warning. An official example that uses another field, such as `proxy`, or the `v2alpha1` version does not apply unchanged. Examples in this repository are written with these fields only. The plan does not promise unmodified upstream manifests.
+
+The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keycloak`. People change the number of instances by editing `instances`.
 
 ## 4. Rules
 
@@ -139,7 +141,7 @@ The operator installs its own CRD, so the API server refuses any field the CRD d
 **What changes**
 - Before this step, an image change is not handled at all. This step adds it as its own change, because a plain rolling update would run two Keycloak versions on one database and cache. Upstream's guide says incompatible versions need all old nodes stopped first.
 - The builder takes the live StatefulSet: `build_statefulset(kc, hashes, current: Option<&StatefulSet>)`. When the live image differs from the spec's image, the operator scales the StatefulSet to zero and waits for the old pods to stop. Only then is the new template applied. A `cache` change takes the same path.
-- The CRD offers only RecreateOnImageChange, which is upstream's default. The API server refuses the other strategies.
+- The `Keycloak` has no update strategy field. The operator always recreates the pods on an image change, and a manifest cannot choose another way.
 - A referenced Secret or ConfigMap whose content changes updates a hash in the pod template's annotation. A changed hash rolls the pods.
 
 **Rust concepts you will learn:** `match` over state, passing live state into pure functions.
