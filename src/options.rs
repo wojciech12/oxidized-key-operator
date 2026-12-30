@@ -194,7 +194,16 @@ fn env_var(name: String, source: &ValueSource) -> EnvVar {
 
 #[cfg(test)]
 mod tests {
+    use hegel::TestCase;
+    use hegel::generators as gs;
+    use k8s_openapi::api::core::v1::{ConfigMapKeySelector, SecretKeySelector};
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::crd::{
+        CacheSpec, DatabaseSpec, FeatureSpec, HostnameSpec, HttpSpec, UnsupportedSpec,
+        ValueOrSecret,
+    };
 
     fn rendered(options: &[KcOption]) -> Vec<String> {
         options
@@ -356,5 +365,245 @@ mod tests {
             build_options(&spec),
             Err(ConfigError::PodTemplateEnv(_))
         ));
+    }
+
+    /// Option names that meet across the levels, and any other text.
+    #[hegel::composite]
+    fn option_name(tc: &TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::sampled_from(vec![
+                "db",
+                "hostname",
+                "log-level",
+                "cache",
+                "health-enabled",
+            ]))
+            .to_string()
+        } else {
+            tc.draw(gs::text())
+        }
+    }
+
+    #[hegel::composite]
+    fn entry(tc: &TestCase, names_variables: bool) -> ValueOrSecret {
+        let mut name = tc.draw(option_name());
+        if names_variables && tc.draw(gs::booleans()) {
+            name = env_name(&name);
+        }
+        let source = if tc.draw(gs::booleans()) {
+            ValueSource::Value(tc.draw(gs::text()))
+        } else {
+            ValueSource::Secret(SecretKeySelector {
+                name: tc.draw(gs::text()),
+                key: tc.draw(gs::text()),
+                optional: None,
+            })
+        };
+        ValueOrSecret { name, source }
+    }
+
+    /// Any spec, as far as options go: the fields that yield none stay unset.
+    #[hegel::composite]
+    fn keycloak_spec(tc: &TestCase) -> KeycloakSpec {
+        // The switches first, then the fields that belong to each, so a failure shrinks cleanly.
+        let tls_enabled = tc.draw(gs::booleans());
+        let db_set = tc.draw(gs::booleans());
+
+        let secret = |key: &str| SecretKeySelector {
+            name: "keycloak-db".into(),
+            key: key.into(),
+            optional: None,
+        };
+        let db = db_set.then(|| DatabaseSpec {
+            vendor: tc.draw(gs::optional(gs::text())),
+            host: tc.draw(gs::optional(gs::text())),
+            port: tc.draw(gs::optional(gs::integers())),
+            database: tc.draw(gs::optional(gs::text())),
+            username_secret: tc.draw(gs::booleans()).then(|| secret("username")),
+            password_secret: tc.draw(gs::booleans()).then(|| secret("password")),
+        });
+        let http = tls_enabled.then(|| HttpSpec {
+            tls_secret: Some(tc.draw(gs::text())),
+        });
+        let hostname = tc.draw(gs::booleans()).then(|| HostnameSpec {
+            hostname: tc.draw(gs::optional(gs::text())),
+            admin: tc.draw(gs::optional(gs::text())),
+            admin_url: tc.draw(gs::optional(gs::text())),
+            strict: tc.draw(gs::optional(gs::booleans())),
+            strict_backchannel: tc.draw(gs::optional(gs::booleans())),
+            backchannel_dynamic: tc.draw(gs::optional(gs::booleans())),
+        });
+        let features = tc.draw(gs::booleans()).then(|| FeatureSpec {
+            enabled: tc.draw(gs::vecs(gs::text())),
+            disabled: tc.draw(gs::vecs(gs::text())),
+        });
+        let cache = tc.draw(gs::booleans()).then(|| CacheSpec {
+            config_map_file: tc.draw(gs::booleans()).then(|| ConfigMapKeySelector {
+                name: "keycloak-cache".into(),
+                key: tc.draw(gs::text()),
+                optional: None,
+            }),
+        });
+        let template_env: Vec<EnvVar> = tc
+            .draw(gs::vecs(entry(true)))
+            .iter()
+            .map(|entry| env_var(entry.name.clone(), &entry.source))
+            .collect();
+
+        KeycloakSpec {
+            instances: None,
+            image: None,
+            db,
+            http,
+            hostname,
+            ingress: None,
+            features,
+            cache,
+            truststores: Default::default(),
+            additional_options: tc.draw(gs::vecs(entry(false))),
+            env: tc.draw(gs::vecs(entry(true))),
+            unsupported: tc.draw(gs::booleans()).then(|| UnsupportedSpec {
+                pod_template: Some(json!({"spec": {"containers": [{"env": template_env}]}})),
+            }),
+        }
+    }
+
+    // Intent: plan step 2, "output is deterministic for any spec".
+    #[hegel::test(test_cases = 1000)]
+    fn options_are_deterministic(tc: TestCase) {
+        let spec = tc.draw(keycloak_spec());
+
+        let first = build_options(&spec).unwrap();
+        let second = build_options(&spec.clone()).unwrap();
+
+        tc.note(&format!(
+            "first: {:#?}\nsecond: {:#?}",
+            rendered(&first),
+            rendered(&second)
+        ));
+        assert_eq!(first, second);
+    }
+
+    type Collision = (
+        &'static str,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+
+    /// An option name, its variable, and the first-class fields that set it with what they give.
+    #[rustfmt::skip]
+    const COLLISIONS: [Collision; 22] = [
+        ("hostname", "KC_HOSTNAME",
+            Some((r#"{"hostname": {"hostname": "a.test"}}"#, "KC_HOSTNAME=a.test"))),
+        ("hostname-admin", "KC_HOSTNAME_ADMIN",
+            Some((r#"{"hostname": {"admin": "b.test"}}"#, "KC_HOSTNAME_ADMIN=b.test"))),
+        ("hostname-admin-url", "KC_HOSTNAME_ADMIN_URL",
+            Some((r#"{"hostname": {"adminUrl": "https://b.test"}}"#, "KC_HOSTNAME_ADMIN_URL=https://b.test"))),
+        ("hostname-strict", "KC_HOSTNAME_STRICT",
+            Some((r#"{"hostname": {"strict": true}}"#, "KC_HOSTNAME_STRICT=true"))),
+        ("hostname-strict-backchannel", "KC_HOSTNAME_STRICT_BACKCHANNEL",
+            Some((r#"{"hostname": {"strictBackchannel": true}}"#, "KC_HOSTNAME_STRICT_BACKCHANNEL=true"))),
+        ("hostname-backchannel-dynamic", "KC_HOSTNAME_BACKCHANNEL_DYNAMIC",
+            Some((r#"{"hostname": {"backchannelDynamic": true}}"#, "KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true"))),
+        ("features", "KC_FEATURES",
+            Some((r#"{"features": {"enabled": ["docker"]}}"#, "KC_FEATURES=docker"))),
+        ("features-disabled", "KC_FEATURES_DISABLED",
+            Some((r#"{"features": {"disabled": ["docker"]}}"#, "KC_FEATURES_DISABLED=docker"))),
+        ("http-port", "KC_HTTP_PORT",
+            Some((r#"{"http": {}}"#, "KC_HTTP_PORT=8080"))),
+        ("https-port", "KC_HTTPS_PORT",
+            Some((r#"{"http": {}}"#, "KC_HTTPS_PORT=8443"))),
+        ("https-certificate-file", "KC_HTTPS_CERTIFICATE_FILE",
+            Some((r#"{"http": {"tlsSecret": "tls"}}"#, "KC_HTTPS_CERTIFICATE_FILE=/mnt/certificates/tls.crt"))),
+        ("https-certificate-key-file", "KC_HTTPS_CERTIFICATE_KEY_FILE",
+            Some((r#"{"http": {"tlsSecret": "tls"}}"#, "KC_HTTPS_CERTIFICATE_KEY_FILE=/mnt/certificates/tls.key"))),
+        ("db", "KC_DB",
+            Some((r#"{"db": {"vendor": "postgres"}}"#, "KC_DB=postgres"))),
+        ("db-username", "KC_DB_USERNAME",
+            Some((r#"{"db": {"usernameSecret": {"name": "db", "key": "user"}}}"#, "KC_DB_USERNAME<-db/user"))),
+        ("db-password", "KC_DB_PASSWORD",
+            Some((r#"{"db": {"passwordSecret": {"name": "db", "key": "password"}}}"#, "KC_DB_PASSWORD<-db/password"))),
+        ("db-url-database", "KC_DB_URL_DATABASE",
+            Some((r#"{"db": {"database": "keycloak"}}"#, "KC_DB_URL_DATABASE=keycloak"))),
+        ("db-url-host", "KC_DB_URL_HOST",
+            Some((r#"{"db": {"host": "postgres"}}"#, "KC_DB_URL_HOST=postgres"))),
+        ("db-url-port", "KC_DB_URL_PORT",
+            Some((r#"{"db": {"port": 5432}}"#, "KC_DB_URL_PORT=5432"))),
+        ("cache-config-file", "KC_CACHE_CONFIG_FILE",
+            Some((r#"{"cache": {"configMapFile": {"name": "c", "key": "ispn.xml"}}}"#, "KC_CACHE_CONFIG_FILE=cache/ispn.xml"))),
+        ("log-level", "KC_LOG_LEVEL", None),
+        ("cache", "KC_CACHE", None),
+        ("health-enabled", "KC_HEALTH_ENABLED", None),
+    ];
+
+    // Intent: plan step 2, "the precedence holds for any collision": `unsupported.podTemplate` >
+    // first-class fields > `additionalOptions` > `env`.
+    #[hegel::test(test_cases = 1000)]
+    fn highest_level_wins_a_collision(tc: TestCase) {
+        let (option, variable, first_class) = tc.draw(gs::sampled_from(COLLISIONS.to_vec()));
+        let in_template = tc.draw(gs::booleans());
+        let in_first_class = first_class.filter(|_| tc.draw(gs::booleans()));
+        let in_additional = tc.draw(gs::booleans());
+        let in_env = tc.draw(gs::booleans());
+        let entry = |name: &str, from: &str| ValueOrSecret {
+            name: name.into(),
+            source: ValueSource::Value(from.into()),
+        };
+
+        // A random spec in which only the drawn levels set the variable.
+        let mut spec = tc.draw(keycloak_spec());
+        spec.additional_options
+            .retain(|e| env_name(&e.name) != variable);
+        spec.env.retain(|e| e.name != variable);
+        let mut template_env: Vec<Value> = spec
+            .unsupported
+            .take()
+            .and_then(|u| u.pod_template)
+            .and_then(|t| t.pointer("/spec/containers/0/env")?.as_array().cloned())
+            .unwrap_or_default();
+        template_env.retain(|e| e["name"] != variable);
+        (spec.db, spec.http, spec.hostname) = (None, None, None);
+        (spec.features, spec.cache) = (None, None);
+        if let Some((fields, _)) = in_first_class {
+            let mut json = serde_json::to_value(&spec).unwrap();
+            let fields: Value = serde_json::from_str(fields).unwrap();
+            json.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            spec = serde_json::from_value(json).unwrap();
+        }
+        if in_template {
+            template_env.push(json!({"name": variable, "value": "template"}));
+        }
+        if in_additional {
+            spec.additional_options.push(entry(option, "additional"));
+        }
+        if in_env {
+            spec.env.push(entry(variable, "env"));
+        }
+        spec.unsupported = Some(UnsupportedSpec {
+            pod_template: Some(json!({"spec": {"containers": [{"env": template_env}]}})),
+        });
+
+        let default = DEFAULT_OPTIONS.iter().find(|(name, _)| *name == option);
+        let expected = if in_template {
+            Some(format!("{variable}=template"))
+        } else if let Some((_, rendered)) = in_first_class {
+            Some(rendered.to_string())
+        } else if in_additional {
+            Some(format!("{variable}=additional"))
+        } else if let Some((_, value)) = default {
+            Some(format!("{variable}={value}"))
+        } else {
+            in_env.then(|| format!("{variable}=env"))
+        };
+
+        let options = build_options(&spec).unwrap();
+        let found: Vec<KcOption> = options.into_iter().filter(|o| o.name == variable).collect();
+        tc.note(&format!(
+            "expected: {expected:?}\nfound: {:?}",
+            rendered(&found)
+        ));
+        assert_eq!(rendered(&found), Vec::from_iter(expected));
     }
 }
