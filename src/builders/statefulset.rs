@@ -416,3 +416,138 @@ fn add_telemetry(env: &mut Vec<EnvVar>, name: &str, namespace: &str) {
     }
     variable.value = Some(attributes.join(","));
 }
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+    use crate::builders::tests::{keycloak, typed};
+
+    const FULL: &str = "
+        instances: 2
+        image: registry.example.test/keycloak:custom
+        http: {tlsSecret: keycloak-tls}
+        cache: {configMapFile: {name: keycloak-cache, key: cache-ispn.xml}}
+        truststores:
+          company-ca: {secret: {name: company-ca}}
+          cluster-ca: {configMap: {name: cluster-ca, optional: true}}
+        additionalOptions: [{name: http-relative-path, value: /auth}]
+        env:
+          - {name: KC_TRACING_RESOURCE_ATTRIBUTES, value: team=identity}
+          - {name: KC_BOOTSTRAP_ADMIN_USERNAME, value: ignored}
+        unsupported:
+          podTemplate:
+            metadata: {labels: {team: identity, app: replaced}}
+            spec:
+              terminationGracePeriodSeconds: 90
+              imagePullSecrets: [{name: dropped}]
+              topologySpreadConstraints:
+                - {maxSkew: 2, topologyKey: rack, whenUnsatisfiable: DoNotSchedule}
+              volumes: [{name: own, emptyDir: {}}]
+              containers:
+                - name: replaced
+                  image: replaced
+                  imagePullPolicy: IfNotPresent
+                  args: [start-dev]
+                  env: [{name: KC_CACHE_EMBEDDED_NODE_NAME, value: template}]
+                  volumeMounts: [{name: own, mountPath: /own}]
+                  ports: [{containerPort: 5005}]
+                  readinessProbe: {periodSeconds: 7}
+                  resources: {limits: {cpu: '1'}}
+    ";
+
+    // Intent: plan step 3, "Snapshot tests over typed expected output", with upstream's names,
+    // ports and labels, and the variables it sets outside the option mapping.
+    #[test]
+    fn statefulsets_match_the_snapshots() {
+        let plain: StatefulSet = typed(include_str!("snapshots/statefulset-plain.yaml"));
+        let built = build_statefulset(&keycloak("{}"), &BTreeMap::new()).unwrap();
+        assert_eq!(built, plain);
+
+        let hashes = BTreeMap::from([("keycloak-tls".to_string(), "abc".to_string())]);
+        // SHA-256 of `{"keycloak-tls":"abc"}`, computed outside this code.
+        let hash = "260d967ee58ee96fc3c0e134fb7a77feb1cfc46ff40ea8fdaf6e04a6bebb3690";
+        let full: StatefulSet =
+            typed(&include_str!("snapshots/statefulset-full.yaml").replace("HASH", hash));
+        let built = build_statefulset(&keycloak(FULL), &hashes).unwrap();
+        assert_eq!(built, full);
+    }
+
+    // Intent: upstream's `managementEndpoint`, which decides where the probes call.
+    #[test]
+    fn probes_follow_the_management_options() {
+        let cases = [
+            ("[]", "HTTP 9000 /health/ready"),
+            (
+                "[{name: legacy-observability-interface, value: 'true'}]",
+                "HTTP 8080 /health/ready",
+            ),
+            (
+                "[{name: http-management-health-enabled, value: 'false'}]",
+                "HTTP 8080 /health/ready",
+            ),
+            (
+                "[{name: http-management-scheme, value: http}]",
+                "HTTP 9000 /health/ready",
+            ),
+            (
+                "[{name: http-relative-path, value: /a}, \
+                 {name: http-management-relative-path, value: /m/}]",
+                "HTTP 9000 /m/health/ready",
+            ),
+        ];
+        for (options, expected) in cases {
+            let kc = keycloak(&format!("{{additionalOptions: {options}}}"));
+            let set = build_statefulset(&kc, &BTreeMap::new()).unwrap();
+            let pod = set.spec.template.spec.unwrap();
+            let get = pod.containers[0]
+                .readiness_probe
+                .clone()
+                .unwrap()
+                .http_get
+                .unwrap();
+            let IntOrString::Int(port) = get.port else {
+                panic!("a named port")
+            };
+            let found = format!("{} {port} {}", get.scheme.unwrap(), get.path.unwrap());
+
+            assert_eq!(found, expected, "{options}");
+        }
+    }
+
+    // Intent: the plan step's facts, "return an error for a template that does not fit, never
+    // ignore it"; and no probe is built from a value the builder cannot read.
+    #[test]
+    fn what_cannot_be_built_is_an_error() {
+        let error = |spec: &str| {
+            build_statefulset(&keycloak(spec), &BTreeMap::new())
+                .unwrap_err()
+                .to_string()
+        };
+
+        assert_eq!(
+            error("{unsupported: {podTemplate: {spec: {containers: {}}}}}"),
+            "unsupported.podTemplate: not a pod template"
+        );
+        assert_eq!(
+            error("{unsupported: {podTemplate: {sepc: {}, spec: {containers: [{imagee: a}]}}}}"),
+            "unsupported.podTemplate: unknown fields sepc, spec.containers.0.imagee"
+        );
+        assert_eq!(
+            error("{additionalOptions: [{name: http-relative-path, secret: {name: s, key: k}}]}"),
+            "additionalOptions: http-relative-path sets the probes, so it cannot be read from a Secret"
+        );
+    }
+
+    // Intent: plan step 3, "Secret hashes use SHA-256 over the Secret data".
+    #[test]
+    fn secret_hash_is_sha256_of_the_data() {
+        let secret: Secret = typed("{metadata: {name: db}, data: {password: aHVudGVyMg==}}");
+
+        // SHA-256 of `{"password":"aHVudGVyMg=="}`, computed outside this code.
+        assert_eq!(
+            secret_hash(&secret),
+            "ba3b27ff42274af9b5c4178c3c8c41309639ca29a17a82be6d3e9f40057673de"
+        );
+    }
+}

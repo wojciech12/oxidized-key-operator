@@ -1,0 +1,91 @@
+# The spec of `FULL` in the tests: every field the StatefulSet reads, over a pod template.
+metadata:
+  name: example
+  namespace: sso
+  labels: &labels
+    app: keycloak
+    app.kubernetes.io/managed-by: keycloak-operator
+    app.kubernetes.io/instance: example
+  annotations:
+    operator.keycloak.org/migrating: "false"
+    operator.keycloak.org/watching-secrets: "true"
+spec:
+  replicas: 2
+  selector: {matchLabels: *labels}
+  serviceName: example-discovery
+  template:
+    metadata:
+      labels:
+        app: keycloak
+        app.kubernetes.io/managed-by: keycloak-operator
+        app.kubernetes.io/instance: example
+        app.kubernetes.io/component: server
+        team: identity
+      annotations:
+        operator.keycloak.org/watched-secret-hash: HASH
+    spec:
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 90
+      dnsPolicy: ClusterFirst
+      automountServiceAccountToken: true
+      topologySpreadConstraints:
+        - {maxSkew: 2, topologyKey: rack, whenUnsatisfiable: DoNotSchedule}
+      volumes:
+        - name: cache-config-file-configmap
+          configMap: {name: keycloak-cache}
+        - name: truststore-secret-company-ca
+          secret: {secretName: company-ca}
+        - name: truststore-configmap-cluster-ca
+          configMap: {name: cluster-ca, optional: true}
+        - name: keycloak-tls-certificates
+          secret: {secretName: keycloak-tls, optional: false}
+        - {name: own, emptyDir: {}}
+      containers:
+        - name: keycloak
+          image: registry.example.test/keycloak:custom
+          imagePullPolicy: IfNotPresent
+          args: ["-Djgroups.bind.address=$(POD_IP)", start-dev, --optimized]
+          readinessProbe: {periodSeconds: 7}
+          livenessProbe:
+            periodSeconds: 10
+            failureThreshold: 3
+            httpGet: {scheme: HTTPS, port: 9000, path: /auth/health/live}
+          startupProbe:
+            periodSeconds: 1
+            failureThreshold: 600
+            httpGet: {scheme: HTTPS, port: 9000, path: /auth/health/started}
+          volumeMounts:
+            - {name: cache-config-file-configmap, mountPath: /opt/keycloak/conf/cache}
+            - {name: truststore-secret-company-ca, mountPath: /opt/keycloak/conf/truststores/secret-company-ca}
+            - {name: truststore-configmap-cluster-ca, mountPath: /opt/keycloak/conf/truststores/configmap-cluster-ca}
+            - {name: keycloak-tls-certificates, mountPath: /mnt/certificates}
+            - {name: own, mountPath: /own}
+          ports:
+            - {containerPort: 5005}
+            - {name: https, containerPort: 8443, protocol: TCP}
+            - {name: http, containerPort: 8080, protocol: TCP}
+            - {name: management, containerPort: 9000, protocol: TCP}
+          resources:
+            requests: {memory: 1700Mi}
+            limits: {memory: 2Gi}
+          env:
+            - {name: KC_CACHE_EMBEDDED_NODE_NAME, value: template}
+            - {name: KC_HTTP_PORT, value: "8080"}
+            - {name: KC_HTTPS_PORT, value: "8443"}
+            - {name: KC_HTTPS_CERTIFICATE_FILE, value: /mnt/certificates/tls.crt}
+            - {name: KC_HTTPS_CERTIFICATE_KEY_FILE, value: /mnt/certificates/tls.key}
+            - {name: KC_CACHE_CONFIG_FILE, value: cache/cache-ispn.xml}
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom: {secretKeyRef: {name: example-initial-admin, key: username}}
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: example-initial-admin, key: password}}
+            - {name: KC_HEALTH_ENABLED, value: "true"}
+            - {name: KC_CACHE, value: ispn}
+            - {name: KC_HTTP_RELATIVE_PATH, value: /auth}
+            - {name: KCKEY_HTTP_RELATIVE_PATH, value: http-relative-path}
+            - name: POD_IP
+              valueFrom: {fieldRef: {apiVersion: v1, fieldPath: status.podIP}}
+            - name: KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME
+              valueFrom: {fieldRef: {apiVersion: v1, fieldPath: spec.nodeName}}
+            - {name: KC_TRACING_RESOURCE_ATTRIBUTES, value: "team=identity,k8s.namespace.name=sso"}
+            - {name: KC_TELEMETRY_SERVICE_NAME, value: example}

@@ -1,0 +1,77 @@
+# `spec: {}`, from upstream 26.8.4's dependent resource.
+metadata:
+  name: example
+  namespace: sso
+  labels: &labels
+    app: keycloak
+    app.kubernetes.io/managed-by: keycloak-operator
+    app.kubernetes.io/instance: example
+  annotations:
+    operator.keycloak.org/migrating: "false"
+    operator.keycloak.org/watching-secrets: "true"
+spec:
+  selector: {matchLabels: *labels}
+  serviceName: example-discovery
+  template:
+    metadata:
+      labels: &pod_labels
+        app: keycloak
+        app.kubernetes.io/managed-by: keycloak-operator
+        app.kubernetes.io/instance: example
+        app.kubernetes.io/component: server
+      annotations:
+        # SHA-256 of `{}`: no Secret was given.
+        operator.keycloak.org/watched-secret-hash: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+    spec:
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      automountServiceAccountToken: true
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: *pod_labels}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: *pod_labels}
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.8.4
+          imagePullPolicy: Always
+          args: ["-Djgroups.bind.address=$(POD_IP)", --verbose, start]
+          readinessProbe:
+            periodSeconds: 10
+            failureThreshold: 3
+            httpGet: {scheme: HTTP, port: 9000, path: /health/ready}
+          livenessProbe:
+            periodSeconds: 10
+            failureThreshold: 3
+            httpGet: {scheme: HTTP, port: 9000, path: /health/live}
+          startupProbe:
+            periodSeconds: 1
+            failureThreshold: 600
+            httpGet: {scheme: HTTP, port: 9000, path: /health/started}
+          ports:
+            - {name: https, containerPort: 8443, protocol: TCP}
+            - {name: http, containerPort: 8080, protocol: TCP}
+            - {name: management, containerPort: 9000, protocol: TCP}
+          resources:
+            requests: {memory: 1700Mi}
+            limits: {memory: 2Gi}
+          env:
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom: {secretKeyRef: {name: example-initial-admin, key: username}}
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: example-initial-admin, key: password}}
+            - {name: KC_HEALTH_ENABLED, value: "true"}
+            - {name: KC_CACHE, value: ispn}
+            - name: POD_IP
+              valueFrom: {fieldRef: {apiVersion: v1, fieldPath: status.podIP}}
+            - name: KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME
+              valueFrom: {fieldRef: {apiVersion: v1, fieldPath: spec.nodeName}}
+            - name: KC_CACHE_EMBEDDED_NODE_NAME
+              valueFrom: {fieldRef: {apiVersion: v1, fieldPath: metadata.name}}
+            - {name: KC_TELEMETRY_SERVICE_NAME, value: example}
+            - {name: KC_TELEMETRY_RESOURCE_ATTRIBUTES, value: k8s.namespace.name=sso}
