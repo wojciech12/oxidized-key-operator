@@ -4,7 +4,8 @@
 
 mod statefulset;
 
-pub use statefulset::{build_statefulset, secret_hash};
+pub use statefulset::{Hashes, build_statefulset, config_map_hash, secret_hash};
+pub(crate) use statefulset::{MIGRATING, RECREATE, UPDATE_REASON};
 
 use std::collections::BTreeMap;
 
@@ -600,10 +601,10 @@ mod tests {
     }
 
     /// Everything built from `kc`, as written to the API server, without the random password.
-    fn serialized(kc: &Keycloak, hashes: &BTreeMap<String, String>) -> String {
+    fn serialized(kc: &Keycloak, hashes: &Hashes) -> String {
         let mut secret = build_admin_secret(kc);
         secret.data.as_mut().unwrap().remove("password");
-        let set = build_statefulset(kc, hashes).map_err(|error| error.to_string());
+        let set = build_statefulset(kc, hashes, None).map_err(|error| error.to_string());
         serde_json::to_string(&(
             secret,
             <[Service; 2]>::from(build_services(kc)),
@@ -619,10 +620,15 @@ mod tests {
     #[hegel::test(test_cases = 500)]
     fn built_objects_serialize_the_same_every_time(tc: TestCase) {
         let kc = tc.draw(any_keycloak());
-        let hashes: BTreeMap<String, String> = tc
-            .draw(gs::hashmaps(gs::text(), gs::text()))
-            .into_iter()
-            .collect();
+        let map = || -> BTreeMap<String, String> {
+            tc.draw(gs::hashmaps(gs::text(), gs::text()))
+                .into_iter()
+                .collect()
+        };
+        let hashes = Hashes {
+            secrets: map(),
+            config_maps: map(),
+        };
         let read_back: Keycloak =
             serde_json::from_str(&serde_json::to_string(&kc).unwrap()).unwrap();
 

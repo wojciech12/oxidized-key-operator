@@ -20,8 +20,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::builders::{
-    build_admin_secret, build_ingress, build_network_policy, build_services, build_statefulset,
-    secret_hash,
+    Hashes, MIGRATING, RECREATE, UPDATE_REASON, build_admin_secret, build_ingress,
+    build_network_policy, build_services, build_statefulset, config_map_hash, secret_hash,
 };
 use crate::crd::{Condition, ConditionStatus, Keycloak, KeycloakStatus};
 use crate::options::ConfigError;
@@ -122,24 +122,29 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
         None => delete_ingress(kc, client).await?,
     }
 
-    // The first build says what the pods read; the hashes of those Secrets go into the second.
-    let draft = build_statefulset(kc, &BTreeMap::new())?;
+    // The first build says what the pods read; the hashes of those objects go into the second.
+    let draft = build_statefulset(kc, &Hashes::default(), None)?;
     let (secret_names, config_maps) = references(&draft.spec.template.spec.unwrap_or_default());
-    let mut hashes = BTreeMap::new();
+    let mut hashes = Hashes::default();
     for (name, optional) in secret_names {
         match secrets.get_opt(&name).await? {
-            Some(secret) => drop(hashes.insert(name, secret_hash(&secret))),
+            Some(secret) => drop(hashes.secrets.insert(name, secret_hash(&secret))),
             None if optional => {}
             None => return Err(Error::Missing("Secret", name)),
         }
     }
     let api = Api::<ConfigMap>::namespaced(client.clone(), &namespace);
     for (name, optional) in config_maps {
-        if api.get_opt(&name).await?.is_none() && !optional {
-            return Err(Error::Missing("ConfigMap", name));
+        match api.get_opt(&name).await? {
+            Some(found) => drop(hashes.config_maps.insert(name, config_map_hash(&found))),
+            None if optional => {}
+            None => return Err(Error::Missing("ConfigMap", name)),
         }
     }
-    Ok(apply(client, kc, build_statefulset(kc, &hashes)?).await?)
+    let sets = Api::<StatefulSet>::namespaced(client.clone(), &namespace);
+    let current = sets.get_opt(&kc.name_any()).await?;
+    let set = build_statefulset(kc, &hashes, current.as_ref())?;
+    Ok(apply(client, kc, set).await?)
 }
 
 /// With an owner reference, deleting the `Keycloak` removes the object.
@@ -251,17 +256,21 @@ fn status(kc: &Keycloak, applied: Result<&StatefulSet, &Error>, now: Time) -> Ke
             .unwrap_or_else(|| condition(kind, Unknown, String::new()))
     };
 
-    let (ready, errors, rolling) = match applied {
+    let (ready, errors, rolling, recreate) = match applied {
         Ok(set) => {
             let seen = set.status.clone().unwrap_or_default();
-            let waiting = if seen.observed_generation < set.metadata.generation {
+            let annotation = |name| set.metadata.annotations.as_ref().and_then(|a| a.get(name));
+            let migrating = annotation(MIGRATING).is_some_and(|value| value == "true");
+            let waiting = if migrating {
+                "Performing Keycloak update, scaling down the deployment"
+            } else if seen.observed_generation < set.metadata.generation {
                 "Waiting for deployment status"
             } else if seen.ready_replicas.unwrap_or(0) < kc.spec.instances.unwrap_or(1) {
                 "Waiting for more replicas"
             } else {
                 ""
             };
-            let rolling = seen.current_revision != seen.update_revision;
+            let rolling = !migrating && seen.current_revision != seen.update_revision;
             let message = if rolling {
                 "Rolling out deployment update"
             } else {
@@ -279,18 +288,24 @@ fn status(kc: &Keycloak, applied: Result<&StatefulSet, &Error>, now: Time) -> Ke
                     if rolling { True } else { False },
                     message.into(),
                 ),
+                {
+                    let status = annotation(RECREATE)
+                        .map_or(Unknown, |value| if value == "true" { True } else { False });
+                    let reason = annotation(UPDATE_REASON).cloned().unwrap_or_default();
+                    condition("RecreateUpdateUsed", status, reason)
+                },
             )
         }
         Err(error) => (
             kept("Ready"),
             condition("HasErrors", True, error.to_string()),
             kept("RollingUpdate"),
+            kept("RecreateUpdateUsed"),
         ),
     };
     KeycloakStatus {
         observed_generation: kc.metadata.generation,
-        // Safe updates decide the last one.
-        conditions: vec![ready, errors, rolling, kept("RecreateUpdateUsed")],
+        conditions: vec![ready, errors, rolling, recreate],
     }
 }
 
@@ -352,6 +367,29 @@ mod tests {
             "cache.configMapFile: needs both a name and a key"
         );
 
+        // Intent: plan step 5, the status of upstream while an update stops the old pods.
+        let mut migrating = set.clone();
+        migrating.metadata.annotations = Some(read(
+            "{operator.keycloak.org/migrating: 'true', \
+              operator.keycloak.org/recreate-update: 'true', \
+              operator.keycloak.org/update-reason: Cache changed}",
+        ));
+        let stopping = status(&kc, Ok(&migrating), at(350));
+        assert_eq!(
+            summary(&stopping),
+            [
+                "Ready False Some(350)",
+                "HasErrors False Some(100)",
+                "RollingUpdate False Some(100)",
+                "RecreateUpdateUsed True Some(350)",
+            ]
+        );
+        assert_eq!(
+            stopping.conditions[0].message,
+            "Performing Keycloak update, scaling down the deployment"
+        );
+        assert_eq!(stopping.conditions[3].message, "Cache changed");
+
         let mut behind = set.clone();
         behind.metadata.generation = Some(3);
         let waiting = status(&kc, Ok(&behind), at(400));
@@ -376,7 +414,7 @@ mod tests {
                   containers: [{envFrom: [{configMapRef: {name: extra, optional: true}}]}]
             ",
         );
-        let set = build_statefulset(&kc, &BTreeMap::new()).unwrap();
+        let set = build_statefulset(&kc, &Hashes::default(), None).unwrap();
         let (secrets, config_maps) = references(&set.spec.template.spec.unwrap());
 
         let expected = |names: &str| -> References { read(names) };

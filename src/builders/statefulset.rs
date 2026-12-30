@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{
-    ConfigMapVolumeSource, Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction,
-    ObjectFieldSelector, PodTemplateSpec, Probe, ResourceRequirements, Secret, SecretKeySelector,
-    SecretVolumeSource, TopologySpreadConstraint, Volume, VolumeMount,
+    ConfigMap, ConfigMapVolumeSource, Container, ContainerPort, EnvVar, EnvVarSource,
+    HTTPGetAction, ObjectFieldSelector, PodTemplateSpec, Probe, ResourceRequirements, Secret,
+    SecretKeySelector, SecretVolumeSource, TopologySpreadConstraint, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
@@ -22,11 +22,35 @@ use super::{
 use crate::crd::{Keycloak, KeycloakSpec, ValueSource};
 use crate::options::{ConfigError, build_env};
 
+const CACHE_VOLUME: &str = "cache-config-file-configmap";
+/// Upstream's annotations on the StatefulSet, which keep the state of an update in the cluster.
+pub(crate) const MIGRATING: &str = "operator.keycloak.org/migrating";
+pub(crate) const RECREATE: &str = "operator.keycloak.org/recreate-update";
+pub(crate) const UPDATE_REASON: &str = "operator.keycloak.org/update-reason";
+const UPDATE_HASH: &str = "operator.keycloak.org/update-hash";
+
+/// The hashes of what the pods read, by name. A change in one changes the pod template, which rolls
+/// the pods.
+#[derive(Default)]
+pub struct Hashes {
+    pub secrets: BTreeMap<String, String>,
+    pub config_maps: BTreeMap<String, String>,
+}
+
 /// SHA-256 of a Secret's data, as hex.
 pub fn secret_hash(secret: &Secret) -> String {
     // JSON keeps each key and value apart, so different data cannot give the same bytes.
     let data: BTreeMap<_, _> = secret.data.iter().flatten().collect();
-    sha256(&serde_json::to_vec(&data).expect("a map of strings is valid JSON"))
+    json_hash(&data)
+}
+
+/// SHA-256 of a ConfigMap's data, as hex.
+pub fn config_map_hash(config_map: &ConfigMap) -> String {
+    json_hash(&(&config_map.data, &config_map.binary_data))
+}
+
+fn json_hash(value: &impl serde::Serialize) -> String {
+    sha256(&serde_json::to_vec(value).expect("maps with string keys are valid JSON"))
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -36,12 +60,89 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `secret_hashes` holds the [`secret_hash`] of each referenced Secret, by name. A change in one
-/// changes the pod template, which rolls the pods.
+/// `current` is the StatefulSet the cluster has. While its pods run another image or cache than the
+/// resource asks for, it is only scaled to zero; the new template comes once no pod is left.
 pub fn build_statefulset(
     kc: &Keycloak,
-    secret_hashes: &BTreeMap<String, String>,
+    hashes: &Hashes,
+    current: Option<&StatefulSet>,
 ) -> Result<StatefulSet, ConfigError> {
+    let mut set = desired_statefulset(kc, hashes)?;
+    if let Some(current) = current {
+        update(&mut set, current);
+    }
+    Ok(set)
+}
+
+/// Turns the StatefulSet the resource asks for into the next step from `current` towards it.
+fn update(set: &mut StatefulSet, current: &StatefulSet) {
+    let annotation = |set: &StatefulSet, name: &str| {
+        let annotations = set.metadata.annotations.as_ref();
+        annotations.and_then(|a| a.get(name)).cloned()
+    };
+    let rolled = annotation(current, UPDATE_HASH)
+        .is_some_and(|hash| Some(hash) != annotation(set, UPDATE_HASH));
+    let decided = match recreate_reason(current, set) {
+        Some(reason) => Some(("true".into(), reason)),
+        None if rolled => Some(("false".into(), "Image unchanged.".into())),
+        // Nothing to decide, so the last decision stays.
+        None => annotation(current, RECREATE).zip(annotation(current, UPDATE_REASON)),
+    };
+    let mut marks = BTreeMap::new();
+    if recreate_reason(current, set).is_some() && !stopped(current) {
+        // The live template stays, so that no pod of the new one can start beside an old one.
+        set.spec.template = current.spec.template.clone();
+        set.spec.replicas = Some(0);
+        marks.insert(MIGRATING.into(), "true".into());
+        marks.extend(annotation(current, UPDATE_HASH).map(|hash| (UPDATE_HASH.into(), hash)));
+    }
+    if let Some((recreate, reason)) = decided {
+        marks.insert(RECREATE.into(), recreate);
+        marks.insert(UPDATE_REASON.into(), reason);
+    }
+    set.metadata
+        .annotations
+        .get_or_insert_default()
+        .extend(marks);
+}
+
+/// Why every old pod must stop before a new one starts, if it must: two images or two cache setups
+/// must not run on one database and cluster.
+fn recreate_reason(current: &StatefulSet, desired: &StatefulSet) -> Option<String> {
+    fn pod(set: &StatefulSet) -> Option<(&Container, Option<&str>)> {
+        let pod = set.spec.template.spec.as_ref()?;
+        let mut volumes = pod.volumes.iter().flatten();
+        let cache = volumes.find(|volume| volume.name == CACHE_VOLUME);
+        let cache = cache.and_then(|volume| volume.config_map.as_ref());
+        Some((pod.containers.first()?, cache.map(|c| c.name.as_str())))
+    }
+    let cache_file = |container: &Container| {
+        let mut env = container.env.iter().flatten();
+        let file = env.find(|v| v.name == "KC_CACHE_CONFIG_FILE");
+        file.and_then(|v| v.value.clone())
+    };
+    let (old, old_map) = pod(current)?;
+    let (new, new_map) = pod(desired)?;
+    if old.image != new.image {
+        let image = |c: &Container| c.image.clone().unwrap_or_default();
+        Some(format!("Image changed {} -> {}", image(old), image(new)))
+    } else if (old_map, cache_file(old)) != (new_map, cache_file(new)) {
+        Some("Cache changed".into())
+    } else {
+        None
+    }
+}
+
+/// Whether the StatefulSet is at zero and its controller has seen that and counts no pod, a
+/// terminating one included.
+fn stopped(set: &StatefulSet) -> bool {
+    set.spec.replicas == Some(0)
+        && set.status.as_ref().is_some_and(|status| {
+            status.replicas == 0 && status.observed_generation >= set.metadata.generation
+        })
+}
+
+fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, ConfigError> {
     let name = kc.name_any();
     let mut template = pod_template(&kc.spec)?;
     let mut pod_labels = instance_labels(kc);
@@ -54,22 +155,28 @@ pub fn build_statefulset(
         .extend(pod_labels.clone());
     // The admin Secret is always referenced, so upstream always marks the Secrets as watched, even
     // before any of them exists.
-    let hashes = serde_json::to_vec(secret_hashes).expect("a map of strings is valid JSON");
-    template_metadata
-        .annotations
-        .get_or_insert_default()
-        .insert(
-            "operator.keycloak.org/watched-secret-hash".into(),
-            sha256(&hashes),
-        );
-    let mut set_metadata = metadata(kc, name.clone());
-    set_metadata.annotations = Some(BTreeMap::from([
-        ("operator.keycloak.org/migrating".into(), "false".into()),
+    let annotations = template_metadata.annotations.get_or_insert_default();
+    annotations.insert(
+        "operator.keycloak.org/watched-secret-hash".into(),
+        json_hash(&hashes.secrets),
+    );
+    let mut set_annotations = BTreeMap::from([
+        (MIGRATING.into(), "false".into()),
         (
             "operator.keycloak.org/watching-secrets".into(),
             "true".into(),
         ),
-    ]));
+    ]);
+    if !hashes.config_maps.is_empty() {
+        annotations.insert(
+            "operator.keycloak.org/watched-configmap-hash".into(),
+            json_hash(&hashes.config_maps),
+        );
+        set_annotations.insert(
+            "operator.keycloak.org/watching-configmaps".into(),
+            "true".into(),
+        );
+    }
 
     let mut pod = template.spec.unwrap_or_default();
     // Upstream replaces these with the resource's own list, a field this operator does not have.
@@ -117,7 +224,12 @@ pub fn build_statefulset(
         );
     }
     keycloak_container(kc, &mut pod.containers[0])?;
+    // What separates a rolling update from a change of hashes alone.
+    let server = (&pod.containers[0].args, &pod.containers[0].env);
+    set_annotations.insert(UPDATE_HASH.into(), json_hash(&server));
     template.spec = Some(pod);
+    let mut set_metadata = metadata(kc, name.clone());
+    set_metadata.annotations = Some(set_annotations);
 
     Ok(StatefulSet {
         metadata: set_metadata,
@@ -193,11 +305,7 @@ fn volumes(spec: &KeycloakSpec) -> Vec<(Volume, VolumeMount)> {
     let mut volumes = Vec::new();
 
     if let Some(file) = spec.cache.iter().find_map(|c| c.config_map_file.as_ref()) {
-        let volume = config_map(
-            "cache-config-file-configmap".into(),
-            &file.name,
-            file.optional,
-        );
+        let volume = config_map(CACHE_VOLUME.into(), &file.name, file.optional);
         volumes.push(mounted(volume, "/opt/keycloak/conf/cache".into()));
     }
     // Upstream puts each truststore ahead of the last one.
@@ -461,21 +569,134 @@ mod tests {
                   resources: {limits: {cpu: '1'}}
     ";
 
+    fn built(kc: &Keycloak, current: Option<&StatefulSet>) -> StatefulSet {
+        build_statefulset(kc, &Hashes::default(), current).unwrap()
+    }
+
     // Intent: plan step 3, "Snapshot tests over typed expected output", with upstream's names,
     // ports and labels, and the variables it sets outside the option mapping.
     #[test]
     fn statefulsets_match_the_snapshots() {
-        let plain: StatefulSet = typed(include_str!("snapshots/statefulset-plain.yaml"));
-        let built = build_statefulset(&keycloak("{}"), &BTreeMap::new()).unwrap();
-        assert_eq!(built, plain);
+        // Each `UPDATE` is SHA-256 of `[args, env]` of the snapshot, computed outside this code.
+        let plain: StatefulSet = typed(&include_str!("snapshots/statefulset-plain.yaml").replace(
+            "UPDATE",
+            "5954f45bf7028e8de5a09db340eb1a9682c4f682bba6d98049f33c7d35b9844a",
+        ));
+        assert_eq!(built(&keycloak("{}"), None), plain);
 
-        let hashes = BTreeMap::from([("keycloak-tls".to_string(), "abc".to_string())]);
-        // SHA-256 of `{"keycloak-tls":"abc"}`, computed outside this code.
-        let hash = "260d967ee58ee96fc3c0e134fb7a77feb1cfc46ff40ea8fdaf6e04a6bebb3690";
-        let full: StatefulSet =
-            typed(&include_str!("snapshots/statefulset-full.yaml").replace("HASH", hash));
-        let built = build_statefulset(&keycloak(FULL), &hashes).unwrap();
-        assert_eq!(built, full);
+        let one = |name: &str, hash: &str| BTreeMap::from([(name.into(), hash.into())]);
+        let hashes = Hashes {
+            secrets: one("keycloak-tls", "abc"),
+            config_maps: one("cluster-ca", "def"),
+        };
+        // SHA-256 of `{"keycloak-tls":"abc"}` and `{"cluster-ca":"def"}`, computed outside this code.
+        let full = include_str!("snapshots/statefulset-full.yaml")
+            .replace(
+                "HASH",
+                "260d967ee58ee96fc3c0e134fb7a77feb1cfc46ff40ea8fdaf6e04a6bebb3690",
+            )
+            .replace(
+                "CONFIGMAPS",
+                "0d3235192a255000ebb731ac611a21f60d245fdc60915da820a2fb354294fc95",
+            )
+            .replace(
+                "UPDATE",
+                "ac610756c9bc72c1dce1948e779882d4c5cff27fc383847fbc3b57d54fc0b77e",
+            );
+        let built = build_statefulset(&keycloak(FULL), &hashes, None).unwrap();
+        assert_eq!(built, typed::<StatefulSet>(&full));
+    }
+
+    /// The StatefulSet as the cluster has it, at `generation`, with what its controller reports.
+    fn live(mut set: StatefulSet, generation: i64, seen: i64, pods: i32) -> StatefulSet {
+        set.metadata.generation = Some(generation);
+        set.status = Some(typed(&format!(
+            "{{observedGeneration: {seen}, replicas: {pods}}}"
+        )));
+        set
+    }
+
+    fn marks(set: &StatefulSet) -> [Option<&str>; 3] {
+        let annotations = set.metadata.annotations.as_ref().unwrap();
+        [MIGRATING, RECREATE, UPDATE_REASON].map(|name| annotations.get(name).map(String::as_str))
+    }
+
+    // Intent: plan step 5, "scales the StatefulSet to zero and waits for the old pods to stop. Only
+    // then is the new template applied. A `cache` change takes the same path."
+    #[test]
+    fn another_image_or_cache_waits_until_no_pod_is_left() {
+        let old = "{instances: 2, image: 'registry.example.test/keycloak:1'}";
+        let image = "{instances: 2, image: 'registry.example.test/keycloak:2'}";
+        let cache = "{instances: 2, image: 'registry.example.test/keycloak:1', \
+                      cache: {configMapFile: {name: keycloak-cache, key: cache-ispn.xml}}}";
+        let cases = [
+            (
+                image,
+                "Image changed registry.example.test/keycloak:1 -> registry.example.test/keycloak:2",
+            ),
+            (cache, "Cache changed"),
+        ];
+        for (new, reason) in cases {
+            let running = live(built(&keycloak(old), None), 1, 1, 2);
+            let new = keycloak(new);
+
+            let down = built(&new, Some(&running));
+            assert_eq!(down.spec.replicas, Some(0));
+            assert_eq!(down.spec.template, running.spec.template);
+            assert_eq!(marks(&down), [Some("true"), Some("true"), Some(reason)]);
+
+            // The scaling not yet seen, then seen with a pod still terminating.
+            for (seen, pods) in [(1, 0), (2, 1)] {
+                let waiting = built(&new, Some(&live(down.clone(), 2, seen, pods)));
+                assert_eq!(waiting, down, "seen {seen}, pods {pods}");
+            }
+
+            let up = built(&new, Some(&live(down.clone(), 2, 2, 0)));
+            assert_eq!(up.spec.replicas, Some(2));
+            assert_eq!(up.spec.template, built(&new, None).spec.template);
+            assert_eq!(marks(&up), [Some("false"), Some("true"), Some(reason)]);
+        }
+    }
+
+    // Intent: plan step 5, "A changed hash rolls the pods", and upstream's `RecreateUpdateUsed`,
+    // which says how the last update of the server went.
+    #[test]
+    fn other_changes_roll_the_pods() {
+        let kc = keycloak("{instances: 2}");
+        let running = live(built(&kc, None), 1, 1, 2);
+        let rotated = Hashes {
+            secrets: BTreeMap::from([("keycloak-tls".into(), "new".into())]),
+            ..Default::default()
+        };
+
+        let next = build_statefulset(&kc, &rotated, Some(&running)).unwrap();
+        assert_eq!(next.spec.replicas, Some(2));
+        assert_ne!(next.spec.template, running.spec.template);
+        assert_eq!(marks(&next), [Some("false"), None, None]);
+
+        let changed =
+            keycloak("{instances: 2, additionalOptions: [{name: log-level, value: debug}]}");
+        let next = built(&changed, Some(&running));
+        assert_eq!(next.spec.replicas, Some(2));
+        let rolling = [Some("false"), Some("false"), Some("Image unchanged.")];
+        assert_eq!(marks(&next), rolling);
+        // The next pass, with nothing more to change, remembers it.
+        assert_eq!(marks(&built(&changed, Some(&next))), rolling);
+    }
+
+    // Intent: plan step 5, "A referenced Secret or ConfigMap whose content changes updates a hash".
+    #[test]
+    fn config_map_hash_follows_its_content_alone() {
+        let hash = |yaml: &str| config_map_hash(&typed(yaml));
+        let first = hash("{metadata: {name: ca}, data: {ca.pem: one}}");
+
+        let relabelled = "{metadata: {name: ca, resourceVersion: '7'}, data: {ca.pem: one}}";
+        assert_eq!(hash(relabelled), first);
+        assert_ne!(hash("{metadata: {name: ca}, data: {ca.pem: two}}"), first);
+        assert_ne!(
+            hash("{metadata: {name: ca}, binaryData: {ca.pem: b25l}}"),
+            first
+        );
     }
 
     // Intent: upstream's `managementEndpoint`, which decides where the probes call.
@@ -503,7 +724,7 @@ mod tests {
         ];
         for (options, expected) in cases {
             let kc = keycloak(&format!("{{additionalOptions: {options}}}"));
-            let set = build_statefulset(&kc, &BTreeMap::new()).unwrap();
+            let set = build_statefulset(&kc, &Hashes::default(), None).unwrap();
             let pod = set.spec.template.spec.unwrap();
             let get = pod.containers[0]
                 .readiness_probe
@@ -525,7 +746,7 @@ mod tests {
     #[test]
     fn what_cannot_be_built_is_an_error() {
         let error = |spec: &str| {
-            build_statefulset(&keycloak(spec), &BTreeMap::new())
+            build_statefulset(&keycloak(spec), &Hashes::default(), None)
                 .unwrap_err()
                 .to_string()
         };
