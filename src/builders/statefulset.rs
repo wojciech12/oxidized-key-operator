@@ -270,7 +270,7 @@ fn env(kc: &Keycloak) -> Result<Vec<EnvVar>, ConfigError> {
         }),
         ..Default::default()
     };
-    let env = build_env(
+    let mut env = build_env(
         &kc.spec,
         [admin("USERNAME", "username"), admin("PASSWORD", "password")],
         [
@@ -282,5 +282,49 @@ fn env(kc: &Keycloak) -> Result<Vec<EnvVar>, ConfigError> {
             field("KC_CACHE_EMBEDDED_NODE_NAME", "metadata.name"),
         ],
     )?;
+    add_telemetry(&mut env, &name, &kc.namespace().unwrap_or_default());
     Ok(env)
+}
+
+/// Names the server and its namespace in what it reports, keeping what the resource set.
+fn add_telemetry(env: &mut Vec<EnvVar>, name: &str, namespace: &str) {
+    let plain = |variable: &str, value: String| EnvVar {
+        name: variable.into(),
+        value: Some(value),
+        ..Default::default()
+    };
+    if !env.iter().any(|v| v.name == "KC_TELEMETRY_SERVICE_NAME") {
+        env.push(plain("KC_TELEMETRY_SERVICE_NAME", name.into()));
+    }
+
+    let key = "k8s.namespace.name";
+    let given = [
+        "KC_TELEMETRY_RESOURCE_ATTRIBUTES",
+        "KC_TRACING_RESOURCE_ATTRIBUTES",
+    ]
+    .iter()
+    .find_map(|variable| env.iter().position(|v| v.name == *variable));
+    let Some(given) = given else {
+        env.push(plain(
+            "KC_TELEMETRY_RESOURCE_ATTRIBUTES",
+            format!("{key}={namespace}"),
+        ));
+        return;
+    };
+    let variable = &mut env[given];
+    // A value read from elsewhere cannot be added to.
+    if variable.value_from.is_some() {
+        return;
+    }
+    let mut attributes: Vec<String> = variable
+        .value
+        .iter()
+        .flat_map(|value| value.split(','))
+        .filter(|entry| entry.contains('='))
+        .map(Into::into)
+        .collect();
+    if !attributes.iter().any(|a| a.split('=').next() == Some(key)) {
+        attributes.push(format!("{key}={namespace}"));
+    }
+    variable.value = Some(attributes.join(","));
 }
