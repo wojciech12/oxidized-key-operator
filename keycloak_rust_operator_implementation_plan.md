@@ -108,7 +108,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 - Pure functions that return `k8s-openapi` types:
   1. `build_admin_secret(&Keycloak) -> Secret`
   2. `build_services(&Keycloak) -> (Service, Service)`: the HTTP Service and the headless JGroups discovery Service
-  3. `build_statefulset(&Keycloak, secret_hashes: &BTreeMap<String, String>) -> StatefulSet`
+  3. `build_statefulset(&Keycloak, secret_hashes: &BTreeMap<String, String>) -> Result<StatefulSet, ConfigError>`: an error for a `podTemplate` that does not fit
   4. `build_ingress(&Keycloak) -> Option<Ingress>`
   5. `build_network_policy(&Keycloak) -> NetworkPolicy`
 - The NetworkPolicy is on by default, as in upstream. It restricts the JGroups ports (7800 and 57800) to Keycloak pods, so other pods cannot join the cluster. No switch turns it off in this plan, because `networkPolicy` is not among the twelve fields. Step 7 compares it with the recorded output.

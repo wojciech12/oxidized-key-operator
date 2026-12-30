@@ -16,6 +16,14 @@ pub type KcOption = EnvVar;
 pub enum ConfigError {
     #[error("unsupported.podTemplate: cannot read the env of the first container")]
     PodTemplateEnv(#[from] serde_json::Error),
+    #[error("unsupported.podTemplate: not a pod template")]
+    PodTemplate(#[source] serde_json::Error),
+    #[error("unsupported.podTemplate: unknown fields {0}")]
+    PodTemplateUnknownFields(String),
+    #[error("additionalOptions: {0} sets the probes, so it cannot be read from a Secret")]
+    ProbeOptionFromSecret(String),
+    #[error("cache.configMapFile: needs both a name and a key")]
+    IncompleteCacheFile,
 }
 
 /// Set unless `additionalOptions` names them. They rank with `additionalOptions`, above `env`.
@@ -24,9 +32,21 @@ const DEFAULT_OPTIONS: [(&str, &str); 2] = [("health-enabled", "true"), ("cache"
 /// Lists every option once. Where two levels set one variable, the higher level wins:
 /// `unsupported.podTemplate`, then the first-class fields, then `additionalOptions`, then `env`.
 pub fn build_options(spec: &KeycloakSpec) -> Result<Vec<KcOption>, ConfigError> {
+    build_env(spec, [], [])
+}
+
+/// [`build_options`] with the variables upstream adds for a pod: `first_class` ones rank with the
+/// first-class fields, and `pod` ones below `additionalOptions` and above `env`.
+pub(crate) fn build_env<const F: usize, const P: usize>(
+    spec: &KeycloakSpec,
+    first_class: [EnvVar; F],
+    pod: [EnvVar; P],
+) -> Result<Vec<KcOption>, ConfigError> {
     let mut options = pod_template_env(spec)?;
     options.extend(first_class_options(spec));
+    options.extend(first_class);
     options.extend(additional_options(spec));
+    options.extend(pod);
     options.extend(
         spec.env
             .iter()
@@ -193,7 +213,7 @@ fn env_var(name: String, source: &ValueSource) -> EnvVar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hegel::TestCase;
     use hegel::generators as gs;
     use k8s_openapi::api::core::v1::{ConfigMapKeySelector, SecretKeySelector};
@@ -404,7 +424,7 @@ mod tests {
 
     /// Any spec, as far as options go: the fields that yield none stay unset.
     #[hegel::composite]
-    fn keycloak_spec(tc: &TestCase) -> KeycloakSpec {
+    pub(crate) fn keycloak_spec(tc: &TestCase) -> KeycloakSpec {
         // The switches first, then the fields that belong to each, so a failure shrinks cleanly.
         let tls_enabled = tc.draw(gs::booleans());
         let db_set = tc.draw(gs::booleans());

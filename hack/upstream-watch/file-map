@@ -23,6 +23,8 @@ operator/src/main/java/org/keycloak/operator/crds/v2beta1/realmimport/KeycloakRe
 operator/src/main/java/org/keycloak/operator/crds/v2beta1/realmimport/Placeholder.java crd
 operator/src/main/java/org/keycloak/operator/controllers/KeycloakDistConfigurator.java options
 operator/src/main/java/org/keycloak/operator/Constants.java builders
+operator/src/main/java/org/keycloak/operator/Utils.java builders
+operator/src/main/resources/application.properties builders
 operator/src/main/java/org/keycloak/operator/controllers/KeycloakAdminSecretDependentResource.java builders
 operator/src/main/java/org/keycloak/operator/controllers/KeycloakDeploymentDependentResource.java builders
 operator/src/main/java/org/keycloak/operator/controllers/KeycloakDiscoveryServiceDependentResource.java builders

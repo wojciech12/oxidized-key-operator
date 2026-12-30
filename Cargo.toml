@@ -14,6 +14,12 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 serde-saphyr = "3.2.0"
 thiserror = "2.0.27"
+# SHA-256 of Secret data.
+sha2 = "0.11.3"
+# The random admin password, a UUID as upstream's is.
+uuid = { version = "1.30.0", features = ["v4"] }
+# Names the fields of a `podTemplate` that the Kubernetes types would drop without a word.
+serde_ignored = "0.1.14"
 
 [dev-dependencies]
 # Exact: Hegel is in beta, so the pin moves only on purpose.
