@@ -1,0 +1,11 @@
+[package]
+name = "oxidized-key-operator"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+# Exact: Hegel is in beta, so the pin moves only on purpose.
+hegeltest = "=0.54.10"
+
+[lints.clippy]
+all = "warn"
