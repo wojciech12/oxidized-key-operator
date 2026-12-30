@@ -1,0 +1,2 @@
+# Lets an editor that runs `rustfmt` directly format the same way `cargo fmt` does.
+edition = "2024"

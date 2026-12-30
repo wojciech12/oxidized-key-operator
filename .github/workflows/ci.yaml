@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      # nextest fails a run that finds no tests unless told otherwise.
+      - run: cargo nextest run --no-tests=pass
