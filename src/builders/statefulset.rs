@@ -693,9 +693,10 @@ mod tests {
         let relabelled = "{metadata: {name: ca, resourceVersion: '7'}, data: {ca.pem: one}}";
         assert_eq!(hash(relabelled), first);
         assert_ne!(hash("{metadata: {name: ca}, data: {ca.pem: two}}"), first);
+        let binary = hash("{metadata: {name: ca}, binaryData: {ca.p12: b25l}}");
         assert_ne!(
-            hash("{metadata: {name: ca}, binaryData: {ca.pem: b25l}}"),
-            first
+            hash("{metadata: {name: ca}, binaryData: {ca.p12: dHdv}}"),
+            binary
         );
     }
 
