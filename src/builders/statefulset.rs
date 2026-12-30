@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{
-    Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction, ObjectFieldSelector,
-    PodTemplateSpec, Probe, ResourceRequirements, Secret, SecretKeySelector,
-    TopologySpreadConstraint,
+    ConfigMapVolumeSource, Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction,
+    ObjectFieldSelector, PodTemplateSpec, Probe, ResourceRequirements, Secret, SecretKeySelector,
+    SecretVolumeSource, TopologySpreadConstraint, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
@@ -98,6 +98,24 @@ pub fn build_statefulset(
     if pod.containers.is_empty() {
         pod.containers.push(Container::default());
     }
+    let cache_file = kc
+        .spec
+        .cache
+        .as_ref()
+        .and_then(|c| c.config_map_file.as_ref());
+    // The Kubernetes type reads a missing name or key as empty.
+    if cache_file.is_some_and(|file| file.name.is_empty() || file.key.is_empty()) {
+        return Err(ConfigError::IncompleteCacheFile);
+    }
+    let (volumes, mounts): (Vec<_>, Vec<_>) = volumes(&kc.spec).into_iter().unzip();
+    if !volumes.is_empty() {
+        // Ahead of the template's own, as upstream orders them.
+        prepend(pod.volumes.get_or_insert_default(), volumes);
+        prepend(
+            pod.containers[0].volume_mounts.get_or_insert_default(),
+            mounts,
+        );
+    }
     keycloak_container(kc, &mut pod.containers[0])?;
     template.spec = Some(pod);
 
@@ -138,6 +156,76 @@ fn pod_template(spec: &KeycloakSpec) -> Result<PodTemplateSpec, ConfigError> {
     } else {
         Err(ConfigError::PodTemplateUnknownFields(unknown.join(", ")))
     }
+}
+
+fn prepend<T>(list: &mut Vec<T>, first: Vec<T>) {
+    list.splice(0..0, first);
+}
+
+/// The volumes for the files the resource refers to, each with where the container sees it.
+fn volumes(spec: &KeycloakSpec) -> Vec<(Volume, VolumeMount)> {
+    let mounted = |volume: Volume, path: String| {
+        let mount = VolumeMount {
+            name: volume.name.clone(),
+            mount_path: path,
+            ..Default::default()
+        };
+        (volume, mount)
+    };
+    let secret = |name: String, secret: &str, optional| Volume {
+        name,
+        secret: Some(SecretVolumeSource {
+            secret_name: Some(secret.into()),
+            optional,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let config_map = |name: String, config_map: &str, optional| Volume {
+        name,
+        config_map: Some(ConfigMapVolumeSource {
+            name: config_map.into(),
+            optional,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut volumes = Vec::new();
+
+    if let Some(file) = spec.cache.iter().find_map(|c| c.config_map_file.as_ref()) {
+        let volume = config_map(
+            "cache-config-file-configmap".into(),
+            &file.name,
+            file.optional,
+        );
+        volumes.push(mounted(volume, "/opt/keycloak/conf/cache".into()));
+    }
+    // Upstream puts each truststore ahead of the last one.
+    for truststore in spec.truststores.values().rev() {
+        let (kind, source) = match (&truststore.secret, &truststore.config_map) {
+            (Some(source), _) => ("secret", source),
+            (None, Some(source)) => ("configmap", source),
+            (None, None) => continue,
+        };
+        let name = format!("truststore-{kind}-{}", source.name);
+        let volume = if kind == "secret" {
+            secret(name, &source.name, source.optional)
+        } else {
+            config_map(name, &source.name, source.optional)
+        };
+        let path = format!("/opt/keycloak/conf/truststores/{kind}-{}", source.name);
+        volumes.push(mounted(volume, path));
+    }
+    if tls_configured(spec) {
+        let tls = spec.http.as_ref().and_then(|h| h.tls_secret.as_deref());
+        let volume = secret(
+            "keycloak-tls-certificates".into(),
+            tls.unwrap_or_default(),
+            Some(false),
+        );
+        volumes.push(mounted(volume, "/mnt/certificates".into()));
+    }
+    volumes
 }
 
 fn keycloak_container(kc: &Keycloak, container: &mut Container) -> Result<(), ConfigError> {

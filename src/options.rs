@@ -22,6 +22,8 @@ pub enum ConfigError {
     PodTemplateUnknownFields(String),
     #[error("additionalOptions: {0} sets the probes, so it cannot be read from a Secret")]
     ProbeOptionFromSecret(String),
+    #[error("cache.configMapFile: needs both a name and a key")]
+    IncompleteCacheFile,
 }
 
 /// Set unless `additionalOptions` names them. They rank with `additionalOptions`, above `env`.
