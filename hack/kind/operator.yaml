@@ -1,0 +1,73 @@
+# The operator under its own ServiceAccount, with a Role in this one namespace, for the Keycloak in
+# `keycloak.yaml`. A Keycloak of another name, or one that reads other objects, needs its names here.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: oxidized-key-operator}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: oxidized-key-operator}
+rules:
+  - apiGroups: [k8s.keycloak.org]
+    resources: [keycloaks]
+    verbs: [get, list, watch]
+  - apiGroups: [k8s.keycloak.org]
+    resources: [keycloaks/status]
+    verbs: [patch]
+  # No `list` or `watch`: the operator reads only what is named here.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [example-initial-admin, keycloak-db, keycloak-tls]
+    verbs: [get]
+  # `resourceNames` cannot limit `create`, so those rules name none. ConfigMaps need a `get` rule
+  # like the one for Secrets once a Keycloak refers to one.
+  - apiGroups: [""]
+    resources: [secrets, services]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [example-service, example-discovery]
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [example]
+    verbs: [patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [create]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [example-network-policy]
+    verbs: [patch]
+  # `get` to see whose an Ingress is before deleting it.
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    resourceNames: [example-ingress]
+    verbs: [get, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: oxidized-key-operator}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: oxidized-key-operator}
+subjects: [{kind: ServiceAccount, name: oxidized-key-operator}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: oxidized-key-operator}
+spec:
+  replicas: 1
+  # Never two operators at once: there is no leader election.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: oxidized-key-operator}}
+  template:
+    metadata: {labels: {app: oxidized-key-operator}}
+    spec:
+      serviceAccountName: oxidized-key-operator
+      containers:
+        - name: operator
+          image: localhost/oxidized-key-operator:dev
+          # The image is loaded into the cluster, not pulled.
+          imagePullPolicy: Never

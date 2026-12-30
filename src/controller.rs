@@ -293,3 +293,97 @@ fn status(kc: &Keycloak, applied: Result<&StatefulSet, &Error>, now: Time) -> Ke
         conditions: vec![ready, errors, rolling, kept("RecreateUpdateUsed")],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read<T: DeserializeOwned>(yaml: &str) -> T {
+        serde_saphyr::from_str(yaml).unwrap()
+    }
+
+    fn keycloak(spec: &str) -> Keycloak {
+        let mut kc = Keycloak::new("example", read(spec));
+        kc.metadata.namespace = Some("default".into());
+        kc.metadata.generation = Some(1);
+        kc
+    }
+
+    // Intent: plan step 4, four conditions and `observedGeneration`, a status "written only when it
+    // differs", and `lastTransitionTime` that "stays until the condition changes"; the builders'
+    // errors are reported in it.
+    #[test]
+    fn status_changes_only_with_what_it_reports() {
+        let mut kc = keycloak("{instances: 1}");
+        let set: StatefulSet = read(
+            "{metadata: {generation: 2}, spec: {selector: {}, template: {}}, \
+              status: {observedGeneration: 2, replicas: 1, readyReplicas: 1, \
+                       currentRevision: a, updateRevision: a}}",
+        );
+        let at = |second| Time(Timestamp::from_second(second).unwrap());
+        let summary = |status: &KeycloakStatus| -> Vec<String> {
+            let since = |c: &Condition| c.last_transition_time.as_ref().map(|t| t.0.as_second());
+            let one = |c: &Condition| format!("{} {:?} {:?}", c.r#type, c.status, since(c));
+            status.conditions.iter().map(one).collect()
+        };
+
+        let first = status(&kc, Ok(&set), at(100));
+        assert_eq!(first.observed_generation, Some(1));
+        assert_eq!(
+            summary(&first),
+            [
+                "Ready True Some(100)",
+                "HasErrors False Some(100)",
+                "RollingUpdate False Some(100)",
+                "RecreateUpdateUsed Unknown None",
+            ]
+        );
+        kc.status = Some(first.clone());
+        assert_eq!(status(&kc, Ok(&set), at(200)), first);
+
+        let failed = Error::from(ConfigError::IncompleteCacheFile);
+        let after = status(&kc, Err(&failed), at(300));
+        assert_eq!(
+            summary(&after)[..2],
+            ["Ready True Some(100)", "HasErrors True Some(300)"]
+        );
+        assert_eq!(
+            after.conditions[1].message,
+            "cache.configMapFile: needs both a name and a key"
+        );
+
+        let mut behind = set.clone();
+        behind.metadata.generation = Some(3);
+        let waiting = status(&kc, Ok(&behind), at(400));
+        assert_eq!(summary(&waiting)[0], "Ready False Some(400)");
+    }
+
+    // Intent: the plan step's facts, "pass the hashes of every referenced Secret to
+    // build_statefulset, the admin Secret included".
+    #[test]
+    fn every_referenced_secret_and_config_map_is_found() {
+        let kc = keycloak(
+            "
+            db: {usernameSecret: {name: db, key: u}, passwordSecret: {name: db, key: p}}
+            http: {tlsSecret: tls}
+            truststores:
+              a: {secret: {name: ca, optional: true}}
+              b: {configMap: {name: bundle}}
+            env: [{name: SMTP_PASSWORD, secret: {name: smtp, key: password, optional: true}}]
+            unsupported:
+              podTemplate:
+                spec:
+                  containers: [{envFrom: [{configMapRef: {name: extra, optional: true}}]}]
+            ",
+        );
+        let set = build_statefulset(&kc, &BTreeMap::new()).unwrap();
+        let (secrets, config_maps) = references(&set.spec.template.spec.unwrap());
+
+        let expected = |names: &str| -> References { read(names) };
+        assert_eq!(
+            secrets,
+            expected("{example-initial-admin: false, db: false, tls: false, ca: true, smtp: true}")
+        );
+        assert_eq!(config_maps, expected("{bundle: false, extra: true}"));
+    }
+}
