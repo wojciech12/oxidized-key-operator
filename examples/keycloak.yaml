@@ -1,0 +1,77 @@
+# A `Keycloak` that sets every supported field.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: example
+spec:
+  instances: 2
+  image: quay.io/keycloak/keycloak:26.8.4
+  db:
+    vendor: postgres
+    host: postgres
+    port: 5432
+    database: keycloak
+    usernameSecret:
+      name: keycloak-db
+      key: username
+    passwordSecret:
+      name: keycloak-db
+      key: password
+  http:
+    tlsSecret: keycloak-tls
+  hostname:
+    hostname: keycloak.example.test
+    admin: admin.example.test
+    adminUrl: https://admin.example.test
+    strict: true
+    strictBackchannel: false
+    backchannelDynamic: false
+  ingress:
+    enabled: true
+    className: nginx
+    tlsSecret: keycloak-ingress-tls
+    annotations:
+      nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    labels:
+      team: identity
+  features:
+    enabled:
+      - token-exchange
+    disabled:
+      - impersonation
+  cache:
+    configMapFile:
+      name: keycloak-cache
+      key: cache-ispn.xml
+  truststores:
+    company-ca:
+      secret:
+        name: company-ca
+    cluster-ca:
+      configMap:
+        name: cluster-ca
+        optional: true
+  additionalOptions:
+    - name: log-level
+      value: info
+    - name: spi-connections-http-client-default-connection-pool-size
+      secret:
+        name: keycloak-options
+        key: pool-size
+  env:
+    - name: JAVA_OPTS_APPEND
+      value: -Dexample=true
+    - name: SMTP_PASSWORD
+      secret:
+        name: smtp
+        key: password
+  unsupported:
+    podTemplate:
+      metadata:
+        labels:
+          team: identity
+      spec:
+        containers:
+          - resources:
+              limits:
+                memory: 2Gi

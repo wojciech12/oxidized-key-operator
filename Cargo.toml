@@ -3,6 +3,17 @@ name = "oxidized-key-operator"
 version = "0.1.0"
 edition = "2024"
 
+[dependencies]
+# Only `derive`, which includes the schema support behind `Keycloak::crd`; client and runtime stay off.
+kube = { version = "5.3.0", default-features = false, features = ["derive"] }
+# The build needs one API version feature; naming it means it moves only on purpose. `schemars` derives
+# `JsonSchema` on the Kubernetes types.
+k8s-openapi = { version = "0.29.0", features = ["v1_37", "schemars"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+serde-saphyr = "3.2.0"
+
 [dev-dependencies]
 # Exact: Hegel is in beta, so the pin moves only on purpose.
 hegeltest = "=0.54.10"
