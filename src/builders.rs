@@ -2,6 +2,10 @@
 //! the release in `hack/upstream-watch/release`. No async runtime and no Kubernetes client here
 //! (plan rule 7).
 
+mod statefulset;
+
+pub use statefulset::{build_statefulset, secret_hash};
+
 use std::collections::BTreeMap;
 
 use k8s_openapi::ByteString;
