@@ -1,0 +1,27 @@
+# A throwaway Postgres without a volume. It reads the `keycloak-db` Secret that Keycloak reads too.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres}
+spec:
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:17
+          env:
+            - name: POSTGRES_USER
+              valueFrom: {secretKeyRef: {name: keycloak-db, key: username}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: keycloak-db, key: password}}
+            - {name: POSTGRES_DB, value: keycloak}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]

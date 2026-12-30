@@ -1,0 +1,14 @@
+# The `Keycloak` of the test cluster, with a database and a TLS Secret.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata: {name: example}
+spec:
+  instances: 1
+  db:
+    vendor: postgres
+    host: postgres
+    database: keycloak
+    usernameSecret: {name: keycloak-db, key: username}
+    passwordSecret: {name: keycloak-db, key: password}
+  http: {tlsSecret: keycloak-tls}
+  hostname: {hostname: keycloak.example.test}
