@@ -295,3 +295,222 @@ fn admin_secret_name(keycloak: &str) -> String {
     }
     name
 }
+
+#[cfg(test)]
+mod tests {
+    use serde::de::DeserializeOwned;
+
+    use super::*;
+
+    // The expected objects were written from the upstream 26.8.4 dependent resources, and are
+    // compared as the Kubernetes types.
+    pub(crate) fn typed<T: DeserializeOwned>(yaml: &str) -> T {
+        serde_saphyr::from_str(yaml).unwrap()
+    }
+
+    pub(crate) fn keycloak(spec: &str) -> Keycloak {
+        let mut kc = Keycloak::new("example", typed(spec));
+        kc.metadata.namespace = Some("sso".into());
+        kc
+    }
+
+    const TLS: &str = "
+        http: {tlsSecret: keycloak-tls}
+        hostname: {hostname: 'https://user@keycloak.example.test:8443/auth'}
+        ingress:
+          className: nginx
+          tlsSecret: keycloak-ingress-tls
+          annotations: {route.openshift.io/termination: reencrypt, team: identity}
+          labels: {team: identity, app: other}
+    ";
+
+    // Intent: plan step 3, "Snapshot tests over typed expected output", names, ports and labels
+    // from upstream.
+    #[test]
+    fn services_match_the_snapshot() {
+        for (spec, port) in [("{}", "http: 8080"), (TLS, "https: 8443")] {
+            let (name, port) = port.split_once(": ").unwrap();
+            let expected: [Service; 2] = typed(&format!(
+                "
+                - metadata:
+                    name: example-service
+                    namespace: sso
+                    labels: &labels
+                      app: keycloak
+                      app.kubernetes.io/managed-by: keycloak-operator
+                      app.kubernetes.io/instance: example
+                  spec:
+                    selector: *labels
+                    ports:
+                      - {{name: {name}, port: {port}, targetPort: {port}, protocol: TCP}}
+                      - {{name: management, port: 9000, protocol: TCP}}
+                - metadata: {{name: example-discovery, namespace: sso, labels: *labels}}
+                  spec:
+                    selector: *labels
+                    clusterIP: None
+                    publishNotReadyAddresses: true
+                    ports: [{{name: tcp, port: 7800, protocol: TCP}}]
+                "
+            ));
+
+            assert_eq!(
+                <[Service; 2]>::from(build_services(&keycloak(spec))),
+                expected
+            );
+        }
+    }
+
+    // Intent: plan step 3, `build_ingress` returns an `Option`; upstream's host, TLS, annotations
+    // and labels.
+    #[test]
+    fn ingress_matches_the_snapshot() {
+        let expected: Ingress = typed(
+            "
+            metadata:
+              name: example-ingress
+              namespace: sso
+              labels:
+                app: keycloak
+                app.kubernetes.io/managed-by: keycloak-operator
+                app.kubernetes.io/instance: example
+                team: identity
+              annotations:
+                nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+                route.openshift.io/termination: reencrypt
+                team: identity
+            spec:
+              ingressClassName: nginx
+              tls: [{hosts: [keycloak.example.test], secretName: keycloak-ingress-tls}]
+              rules:
+                - host: keycloak.example.test
+                  http:
+                    paths:
+                      - pathType: ImplementationSpecific
+                        backend: {service: {name: example-service, port: {name: https}}}
+            ",
+        );
+        let plain: Ingress = typed(
+            "
+            metadata:
+              name: example-ingress
+              namespace: sso
+              labels:
+                app: keycloak
+                app.kubernetes.io/managed-by: keycloak-operator
+                app.kubernetes.io/instance: example
+              annotations:
+                nginx.ingress.kubernetes.io/backend-protocol: HTTP
+                route.openshift.io/termination: edge
+            spec:
+              rules:
+                - http:
+                    paths:
+                      - pathType: ImplementationSpecific
+                        backend: {service: {name: example-service, port: {name: http}}}
+            ",
+        );
+
+        assert_eq!(build_ingress(&keycloak(TLS)), Some(expected));
+        assert_eq!(build_ingress(&keycloak("{}")), Some(plain));
+        assert_eq!(
+            build_ingress(&keycloak("{ingress: {enabled: false}}")),
+            None
+        );
+    }
+
+    // Intent: plan step 3, "The NetworkPolicy is on by default ... restricts the JGroups ports",
+    // and the snapshot "including the NetworkPolicy".
+    #[test]
+    fn network_policy_matches_the_snapshot() {
+        let labels = "{app: keycloak, app.kubernetes.io/managed-by: keycloak-operator, \
+                      app.kubernetes.io/instance: example}";
+        let jgroups = format!(
+            "{{ports: [{{port: 7800, protocol: TCP}}, {{port: 57800, protocol: TCP}}], \
+             from: [{{podSelector: {{matchLabels: {labels}}}}}]}}"
+        );
+        let http = "{ports: [{port: 8080, protocol: TCP}]}";
+        let https = "{ports: [{port: 8443, protocol: TCP}]}";
+        let management = "{ports: [{port: 9000, protocol: TCP}]}";
+        let off = |name: &str, value: &str| {
+            format!("{{additionalOptions: [{{name: {name}, value: '{value}'}}]}}")
+        };
+        let cases: [(String, Vec<&str>); 6] = [
+            ("{}".into(), vec![http, &jgroups, management]),
+            (TLS.into(), vec![https, &jgroups, management]),
+            (
+                "{features: {enabled: [multi-site]}}".into(),
+                vec![http, management],
+            ),
+            (off("health-enabled", "false"), vec![http, &jgroups]),
+            (
+                off("legacy-observability-interface", "TRUE"),
+                vec![http, &jgroups],
+            ),
+            (
+                "{additionalOptions: [{name: health-enabled, value: 'false'}, \
+                 {name: metrics-enabled, value: 'true'}]}"
+                    .into(),
+                vec![http, &jgroups, management],
+            ),
+        ];
+
+        for (spec, ingress) in cases {
+            let expected: NetworkPolicy = typed(&format!(
+                "
+                metadata: {{name: example-network-policy, namespace: sso, labels: {labels}}}
+                spec:
+                  policyTypes: [Ingress]
+                  podSelector: {{matchLabels: {labels}}}
+                  ingress: [{}]
+                ",
+                ingress.join(", ")
+            ));
+
+            assert_eq!(build_network_policy(&keycloak(&spec)), expected, "{spec}");
+        }
+    }
+
+    // Intent: plan step 3, `build_admin_secret`; plan section 1, "The admin password is random".
+    #[test]
+    fn admin_secret_matches_the_snapshot() {
+        let kc = keycloak("{}");
+        let mut secret = build_admin_secret(&kc);
+        let data = secret.data.as_mut().unwrap();
+        let password = data.remove("password").unwrap().0;
+        let expected: Secret = typed(
+            "
+            metadata:
+              name: example-initial-admin
+              namespace: sso
+              labels:
+                app: keycloak
+                app.kubernetes.io/managed-by: keycloak-operator
+                app.kubernetes.io/instance: example
+            type: kubernetes.io/basic-auth
+            data: {username: dGVtcC1hZG1pbg==}
+            ",
+        );
+
+        assert_eq!(secret, expected);
+        assert_eq!(password.len(), 32);
+        assert!(password.iter().all(u8::is_ascii_hexdigit));
+        assert_ne!(
+            build_admin_secret(&kc).data.unwrap()["password"].0,
+            password
+        );
+    }
+
+    // Intent: names from upstream, whose admin Secret name is cut to what a label may hold.
+    #[test]
+    fn long_and_dotted_names_give_upstreams_admin_secret_name() {
+        let cases = [
+            ("sso.example", "sso-example-initial-admin".to_string()),
+            (&"a".repeat(60), format!("{}-in", "a".repeat(60))),
+            (&"a".repeat(62), "a".repeat(61) + "a"),
+            (&"a".repeat(50), format!("{}-initial-admi", "a".repeat(50))),
+        ];
+        for (keycloak, expected) in cases {
+            assert_eq!(admin_secret_name(keycloak), expected);
+        }
+    }
+}
