@@ -20,17 +20,17 @@
 - A daily upstream check.
 - A live Java process for comparison.
 
-**Parity claim:** the builders match recorded output of the official operator for the recorded inputs, except three named fields (section 5, step 7). This plan does not claim 1:1 parity. The admin password is random, and two annotations hash text made by Java, so a zero-diff comparison is not reachable.
+**Parity claim:** the builders match recorded output of the official operator for the recorded inputs, except three named fields (section 5, step 7). This plan does not claim 1:1 parity, and does not claim zero YAML diff. The admin password is random, and two annotations hash text made by Java's serializer, so a zero-diff comparison is not reachable. The Java builders would also need a Quarkus runtime and JDK 21 or newer, which the recorded-output comparison avoids.
 
 ## 2. Accepted cuts
 
 All six cuts from the review are accepted. Each one's loss is stated here.
 
-1. **One crate instead of four.** Loss: the compiler no longer keeps network code out of the builders. Rule 7 replaces that guarantee with a review rule.
-2. **Plain structured logs instead of OpenTelemetry, metrics and Grafana.** Loss: trace views, alerts, and a way to see a hung operator.
-3. **Upstream check at each Keycloak release, not daily.** Loss: early notice of upstream changes.
-4. **One replica and plain manifests, without leader election, Helm or OLM.** Loss: a standby operator. Keycloak keeps running while the operator restarts.
-5. **No `v2alpha1` client resources.** Loss: OIDC and SAML clients declared in Kubernetes.
+1. **One crate instead of four.** Loss: the compiler no longer keeps I/O out of the builders. Rule 7 replaces that guarantee with a review rule.
+2. **Plain structured logs instead of OpenTelemetry, eight metrics, Grafana and `kc-telemetry`.** Loss: trace waterfalls, alerts, a probe for a hung process, and the `axum` and `tower` lessons.
+3. **Upstream check at each Keycloak release, not daily.** Loss: early notice of upstream changes. The operator's code changed 8 times in the last 90 days.
+4. **One replica and plain manifests, without leader election, Helm or OLM.** Loss: a standby operator. Keycloak keeps running while the operator restarts. The official operator also runs one replica.
+5. **No `v2alpha1` client resources.** Loss: OIDC and SAML clients declared in Kubernetes. That API is alpha and needs a server feature switched on.
 6. **Comparison with recorded output of the official operator, not a live Java process.** Loss: random combinations compared with Java. Property tests on our own code stay.
 
 ## 3. Supported Keycloak fields
@@ -50,15 +50,15 @@ The `Keycloak` resource supports these twelve of the 31 upstream spec fields:
 - `env`
 - `unsupported` (`podTemplate`)
 
-An official example that uses another field, such as `proxy`, or the `v2alpha1` version does not apply unchanged. Examples in this repository are written with these fields only.
+The operator installs its own CRD, so the API server refuses any field the CRD does not declare. An official example that uses another field, such as `proxy`, or the `v2alpha1` version does not apply unchanged. Examples in this repository are written with these fields only. The plan does not promise unmodified upstream manifests.
 
 ## 4. Rules
 
 1. **One new Rust concept per step.** Start with plain structs and pure functions. Add `async` only in step 4.
-2. **Small diffs.** Up to 400 changed lines per step. A larger step is split at a green build.
+2. **Small diffs, split by the cap.** Up to 400 changed lines per step. A larger step is split at a green build, by size and not by topic.
 3. **Simplicity.** Add nothing this plan does not name. Never drop a protection listed here.
-4. **Pin the release.** Keycloak is pinned to release 26.8.4, not `main`, whose default image is a nightly build.
-5. **Secrets stay out of logs.** Logs are plain structured `tracing` output. Use `#[instrument(skip_all)]` with named fields only. Never log Secret data, passwords or realm values.
+4. **Pin the release.** Keycloak is pinned to release 26.8.4, not `main`, whose default image is a nightly build. The pin moves to the next release on purpose.
+5. **Secrets stay out of logs.** Logs are plain structured `tracing` output. Every span uses `#[tracing::instrument(skip_all, fields(...))]`, naming only the namespace, the name and the generation. Never log Secret data, passwords or realm values. Arguments are never recorded by default.
 6. **Property tests.** Write them with the Hegel skill (`hegeldev/hegel-skill`, installed at `.agents/skills/hegel`). Before a pull request opens, review them with `hegel-review` from a fresh context. Pin `hegeltest` to 0.54.10; Hegel is in beta.
 7. **Pure builders.** The builders module imports no async runtime and no Kubernetes client. The compiler no longer enforces this (cut 1); the code review does.
 
@@ -69,18 +69,18 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 **What changes**
 - Create one Cargo crate. Configure `rustfmt` and `clippy`.
 - `ci.yaml` runs `cargo fmt --check`, `cargo clippy` and `cargo nextest`.
-- `hack/upstream-watch/` pins the upstream release `26.8.4`.
-- `upstream-check.yaml` runs by hand (`workflow_dispatch`) at each Keycloak release. It makes a blobless clone (`git clone --filter=blob:none`), because a shallow clone cannot diff an older commit. It diffs `operator/` between the pinned tag and the new release tag, and opens or updates one `upstream-drift` issue. It has no schedule.
+- `hack/upstream-watch/` pins the upstream release `26.8.4` and the file map from `operator/` to our modules.
+- Pin `hegeltest` to 0.54.10. It is in beta, so the pin stays exact.
 
 **Rust concepts you will learn:** Cargo crates (`lib.rs` and `main.rs`), `cargo check`, `cargo clippy`.
 
-**Verify and understand:** CI passes on an empty crate. Run `upstream-check` once by hand and read the diff it reports.
+**Verify and understand:** CI passes on an empty crate.
 
 ### Step 1 — The `Keycloak` resource with the named fields
 
 **What changes**
 - `Keycloak` custom resource with the twelve fields of section 3, derived with `#[derive(CustomResource, Serialize, Deserialize, Clone, Debug, JsonSchema)]`.
-- A `crdgen` binary prints the CRD YAML.
+- A `crdgen` binary prints the CRD YAML. The operator installs this CRD, and nothing else declares the fields.
 - Unit tests deserialize an example that uses only these fields and serialize it back.
 
 **Rust concepts you will learn:** structs, `Option<T>` in place of `null`, derive macros, `serde` attributes (`rename_all = "camelCase"`), enums with payloads, `Vec<T>`, `BTreeMap<String, String>` (map order must be deterministic), and `schemars` attributes for the `unsupported.podTemplate` passthrough.
@@ -91,10 +91,10 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 
 **What changes**
 - A pure function `fn build_options(spec: &KeycloakSpec) -> Result<Vec<KcOption>, ConfigError>`. It ports upstream's `KeycloakDistConfigurator` for the twelve fields.
-- Precedence: `unsupported.podTemplate` > first-class fields > `additionalOptions`.
-- `env` is the fourth input. It is added as given, and its place in the order is read from upstream's merge code in this step and recorded in a test.
+- Precedence, highest first, first value wins: `unsupported.podTemplate` > first-class fields > `additionalOptions` > `env`. Upstream applies the same order in its deployment code, and `env` is the lowest level.
+- Each additional option also gets a `KCKEY_` companion variable, as upstream does.
 - Table tests: `db.vendor: postgres` produces `KC_DB=postgres`.
-- Hegel property tests (`#[hegel::test]`, `#[hegel::composite]`): output is deterministic for any spec, and the precedence holds for any flag collision. Written and reviewed under rule 6.
+- Hegel property tests (`#[hegel::test]`, `#[hegel::composite]`): output is deterministic for any spec, and the precedence holds for any collision. Written and reviewed under rule 6, in this step, not later.
 
 **Rust concepts you will learn:** borrowing (`&KeycloakSpec`), `match` and `if let`, iterators, `Result<T, E>` with `thiserror`.
 
@@ -109,9 +109,10 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
   3. `build_statefulset(&Keycloak, secret_hashes: &BTreeMap<String, String>) -> StatefulSet`
   4. `build_ingress(&Keycloak) -> Option<Ingress>`
   5. `build_network_policy(&Keycloak) -> NetworkPolicy`
-- The NetworkPolicy is on by default, as in upstream. It restricts the JGroups ports (7800 and 57800) to Keycloak pods, so other pods cannot join the cluster. Step 7 checks it against the recorded output.
+- The NetworkPolicy is on by default, as in upstream. It restricts the JGroups ports (7800 and 57800) to Keycloak pods, so other pods cannot join the cluster. No switch turns it off in this plan, because `networkPolicy` is not among the twelve fields. Step 7 compares it with the recorded output.
 - Secret hashes use SHA-256 over the Secret data.
 - Snapshot tests over typed expected output, including the NetworkPolicy.
+- Property tests written in this step under rule 6: serialization is deterministic, and a secret hash changes when and only when its Secret data changes.
 
 **Rust concepts you will learn:** struct update syntax (`..Default::default()`), moving `String`s into Kubernetes structs, computing SHA-256 hashes.
 
@@ -121,22 +122,24 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 
 **What changes**
 - Add `tokio` and a `kube::runtime::Controller` in `src/controller.rs`. The reconcile creates the children from step 3 on a `kind` cluster.
-- The operator runs in the cluster from this step, under a ServiceAccount with RBAC. RBAC allows `get` on named Secrets and ConfigMaps (not `list` or `watch`), and create, patch and delete only on the children the operator owns, plus status on `Keycloak`.
-- Every child resource carries an owner reference to its `Keycloak`.
-- The admin Secret is created when it is absent and never updated. Upstream's is create-only too.
-- Referenced Secrets and ConfigMaps (the database, TLS and truststore inputs) are read by name with `get`. The reconcile requeues every 60 seconds, as upstream's poll interval does. The operator watches no Secrets.
-- Status has four conditions, `Ready`, `HasErrors`, `RollingUpdate` and `RecreateUpdateUsed`, plus `observedGeneration`. The status is written only when it differs from the stored one. Timestamps stay stable.
+- The operator runs in the cluster from this step, under its own ServiceAccount with a Role in one namespace. The Role allows `get` on named Secrets and ConfigMaps (not `list` or `watch`), create, patch and delete only on the children the operator owns, and status on `Keycloak`.
+- Every child resource carries an owner reference to its `Keycloak`, so deleting the `Keycloak` removes its children.
+- The admin Secret is created when it is absent and never updated. Keycloak reads the bootstrap admin password only when the cluster is first created, so a changed Secret would stop matching the real password. Upstream's is create-only too.
+- Referenced Secrets and ConfigMaps (the database, TLS and truststore inputs) are read by name with `get`. The reconcile requeues every 60 seconds, as upstream's poll interval does. The operator watches no Secrets. Cost: a rotated Secret is noticed up to 60 seconds late.
+- Status has four conditions, `Ready`, `HasErrors`, `RollingUpdate` and `RecreateUpdateUsed`, plus `observedGeneration`. The status is written only when it differs from the stored one. `lastTransitionTime` stays until the condition changes, because a new time on each pass would trigger the next pass.
 - The annotation `operator.keycloak.org/pause` pauses reconciliation of that `Keycloak`.
 - The test cluster gets a Postgres pod and a self-signed TLS Secret, so the loop covers `db` and `http.tlsSecret`.
 
 **Rust concepts you will learn:** `async` and `.await`, `Arc<Context>` for the shared client, closures, the `?` operator in async functions, status subresource patches.
 
-**Verify and understand (milestone):** Keycloak pods start and pass `/health/ready`. The `Keycloak` reports `Ready=True`. Setting the pause annotation stops changes to its children.
+**Verify and understand (milestone):** Keycloak pods start and pass `/health/ready`. The `Keycloak` reports `Ready=True`. Setting the pause annotation stops changes to its children. Editing the admin Secret does not change the stored password.
 
 ### Step 5 — Safe updates
 
 **What changes**
-- An image change (and a `cache` change) first scales the StatefulSet to zero and waits for the old pods to stop. Only then is the new template applied. This is the only update strategy offered: RecreateOnImageChange, which is upstream's default. The decision compares the live StatefulSet's image with the spec's image, passed in as a parameter.
+- Before this step, an image change is not handled at all. This step adds it as its own change, because a plain rolling update would run two Keycloak versions on one database and cache. Upstream's guide says incompatible versions need all old nodes stopped first.
+- The builder takes the live StatefulSet: `build_statefulset(kc, hashes, current: Option<&StatefulSet>)`. When the live image differs from the spec's image, the operator scales the StatefulSet to zero and waits for the old pods to stop. Only then is the new template applied. A `cache` change takes the same path.
+- The CRD offers only RecreateOnImageChange, which is upstream's default. The API server refuses the other strategies.
 - A referenced Secret or ConfigMap whose content changes updates a hash in the pod template's annotation. A changed hash rolls the pods.
 
 **Rust concepts you will learn:** `match` over state, passing live state into pure functions.
@@ -150,7 +153,7 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 - Placeholders map a name to a key in a Secret. The operator fills them into the realm from the Secrets, as upstream does, so realm secrets stay in Secrets. The filled realm goes into a generated Secret, never into the CR or the logs.
 - A write-and-read-back test: the realm stored by the API server keeps all its content and is not `{}`.
 - The reconcile waits until the target `Keycloak` is `Ready`.
-- The import Job (`batch/v1`, running `kc.sh import`) is created once. The operator never patches it, because its template is immutable.
+- The import Job (`batch/v1`, running `kc.sh import`) is created once. The operator never patches it, because its template is immutable. Editing a realm resource does not import it again, as upstream documents. Cost: the realm schema is not checked against upstream's 153 named realm properties, so a typo in a realm key is accepted.
 - Status conditions `Started`, `Done` and `HasErrors`.
 
 **Rust concepts you will learn:** `serde_json::Value` for arbitrary JSON, `enum`s as state machines, `tokio::try_join!` for two controllers.
@@ -160,8 +163,8 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 ### Step 7 — Comparison with recorded output
 
 **What changes**
-- Record the official operator's output once, for the example CRs and a few variants that use only the twelve fields. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
-- Render the same inputs with our builders and compare with a structural diff (`similar` crate).
+- Record the official operator's output once: the resources it creates, about twelve per CR, for the example CRs and a few variants that use only the twelve fields. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
+- Render the same inputs with our builders and compare the Services, StatefulSet, Ingress, NetworkPolicy, admin Secret and import Job, with a structural diff (`similar` crate). The NetworkPolicy must be in this list, or the test would pass without it.
 - Three fields are ignored, and only these three: the random admin password, and the two annotations that hash text made by Java.
 
 **Rust concepts you will learn:** file reading, structural diffs.
@@ -172,12 +175,13 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 
 **What changes**
 - A multi-stage Dockerfile with `cargo-chef` and a static `musl` build.
-- Plain manifests in `deploy/`: the CRDs from `crdgen`, a ServiceAccount, RBAC, and a Deployment with one replica. No Helm, no OLM, no leader election.
-- The image size and memory use are measured and recorded in the step notes. No target is set.
+- Plain manifests in `deploy/`: the CRDs from `crdgen`, a ServiceAccount, RBAC, and a Deployment with one replica. The Deployment uses the Recreate strategy. No Helm, no OLM, no leader election.
+- The image size and memory use are measured and recorded in the step notes. They are goals, not targets, until measured.
+- `upstream-check.yaml` is added here, after the first working version. It runs by hand (`workflow_dispatch`) at each Keycloak release. It makes a blobless clone (`git clone --filter=blob:none`), because a shallow clone cannot diff an older commit. It diffs `operator/` between the pinned tag and the new release tag, and opens or updates one `upstream-drift` issue. It has no schedule, so GitHub's 60-day cutoff for scheduled workflows does not apply.
 
 **Rust concepts you will learn:** multi-stage builds, `musl` targets.
 
-**Verify and understand:** the image runs in `kind` with the manifests. The example from step 6 reconciles.
+**Verify and understand:** the image runs in `kind` with the manifests. The example from step 6 reconciles. Run `upstream-check` once by hand and read the diff it reports.
 
 ## 6. Hegel property-test workflow (steps 2 and 3)
 
@@ -189,7 +193,7 @@ An official example that uses another field, such as `proxy`, or the `v2alpha1` 
 
 | Step | Focus | New Rust concept | Checkpoint |
 |---|---|---|---|
-| 0 | Crate, CI, pin 26.8.4 | Cargo crates, `clippy` | CI green; upstream check run by hand |
+| 0 | Crate, CI, pin 26.8.4 | Cargo crates, `clippy` | CI green |
 | 1 | `Keycloak` resource | `struct`, `Option`, `derive`, `serde` | `crdgen` output matches upstream for the twelve fields |
 | 2 | Option mapping | borrowing, `match`, `Result` | Table and property tests pass |
 | 3 | Pure builders with NetworkPolicy | ownership, `Default`, SHA-256 | Snapshot tests pass |
