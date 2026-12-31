@@ -1,0 +1,48 @@
+name: Publish
+
+# Pushing a version tag, such as `0.1.0`, publishes the image of that version. Nothing else does.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yaml
+
+  # One image per processor type, each built on a machine of that type.
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-latest}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      # The crate and the install manifest must name the version of the tag.
+      - run: |
+          grep -qxF "version = \"$GITHUB_REF_NAME\"" Cargo.toml
+          grep -q "image: $IMAGE\$" deploy/operator.yaml
+      - run: docker build --tag "$IMAGE-${{ matrix.arch }}" .
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "${{ github.token }}"
+      - run: docker push "$IMAGE-${{ matrix.arch }}"
+
+  # The version itself, under which a cluster finds the image for its processor type.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "${{ github.token }}"
+      - run: docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"

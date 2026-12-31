@@ -8,6 +8,8 @@ set -euo pipefail
 ENGINE=${ENGINE:-docker}
 CLUSTER=${CLUSTER:-oxidized-key}
 SEL=app.kubernetes.io/instance=example
+# The image that the manifest names, built here and loaded, so that no published one is pulled.
+OPERATOR=$(sed -n 's/^ *image: //p' deploy/operator.yaml)
 # A pass takes about a second, so this long after a trigger is enough to see its effect.
 PASS=5
 DB_PASSWORD=$(openssl rand -hex 16)
@@ -65,10 +67,10 @@ pass() { kubectl annotate keycloak example "ci-pass=$1" --overwrite >/dev/null; 
 
 # Images: the operator, and two stand-ins with different names, so that changing the image is a
 # real change.
-$ENGINE build -q -t localhost/oxidized-key-operator:dev .
+$ENGINE build -q -t "$OPERATOR" .
 $ENGINE build -q -f hack/kind/stand-in.Containerfile -t localhost/keycloak-stand-in:one .
 $ENGINE tag localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two
-for image in localhost/oxidized-key-operator:dev localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two; do
+for image in "$OPERATOR" localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two; do
   $ENGINE save -o "$WORK/image.tar" "$image"
   kind load image-archive --name "$CLUSTER" "$WORK/image.tar"
 done

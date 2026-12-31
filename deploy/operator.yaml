@@ -12,6 +12,4 @@ spec:
       serviceAccountName: oxidized-key-operator
       containers:
         - name: operator
-          # No image is published: this is the one you build from the Dockerfile. Put it on your
-          # nodes under this name, or name your registry's copy here.
-          image: localhost/oxidized-key-operator:dev
+          image: ghcr.io/wojciech12/oxidized-key-operator:0.1.0

@@ -181,6 +181,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 **What changes**
 - A multi-stage Dockerfile with `cargo-chef` and a static `musl` build.
 - Plain manifests in `deploy/`: the CRDs from `crdgen`, a ServiceAccount, RBAC, and a Deployment with one replica. The Deployment uses the Recreate strategy. No Helm, no OLM, no leader election.
+- `publish.yaml` publishes the image to `ghcr.io`, for amd64 and arm64, when a version tag such as `0.1.0` is pushed. Nothing else publishes it.
 - The image size and memory use are measured and recorded in the step notes. They are goals, not targets, until measured.
 - `upstream-check.yaml` is added here, after the first working version. It runs by hand (`workflow_dispatch`) at each Keycloak release. It makes a blobless clone (`git clone --filter=blob:none`), because a shallow clone cannot diff an older commit. It diffs `operator/` between the pinned tag and the new release tag, and opens or updates one `upstream-drift` issue. It has no schedule, so GitHub's 60-day cutoff for scheduled workflows does not apply.
 

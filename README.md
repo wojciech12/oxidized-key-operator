@@ -4,11 +4,11 @@ A small Keycloak operator in Rust, built to learn the language, for personal tes
 
 ## Install
 
-No image is published, so build it, then put it where your cluster finds it under the name in [`deploy/operator.yaml`](deploy/operator.yaml), or change that name to your registry's copy.
+Each version is a [tag](https://github.com/wojciech12/oxidized-key-operator/tags) of this repository, with an image for amd64 and arm64 machines that the manifests of the tag name.
 
 ```sh
-docker build -t localhost/oxidized-key-operator:dev .
-kind load docker-image localhost/oxidized-key-operator:dev   # for a kind cluster
+git clone --branch <version> --depth 1 https://github.com/wojciech12/oxidized-key-operator.git
+cd oxidized-key-operator
 kubectl apply -n <namespace> -f deploy/
 ```
 
@@ -16,6 +16,15 @@ The operator watches the one namespace it runs in. Its Role in [`deploy/rbac.yam
 
 At each Keycloak release, run the `Upstream check` workflow with the new tag. It reports what upstream changed in its operator as an `upstream-drift` issue.
 
+## Publish a version
+
+1. Set the version in `Cargo.toml` and in [`deploy/operator.yaml`](deploy/operator.yaml), and run `cargo check`, which writes it to `Cargo.lock`. Merge that to `main`.
+2. Push a tag with the same version: `git fetch && git tag 0.2.0 origin/main && git push origin 0.2.0`. The `Publish` workflow runs CI, then builds the image and pushes it to `ghcr.io/wojciech12/oxidized-key-operator`.
+
 ## Test cluster
 
 To run it on a kind cluster, see [the test cluster](hack/kind/README.md).
+
+## Licence
+
+[Apache 2.0](LICENSE).
