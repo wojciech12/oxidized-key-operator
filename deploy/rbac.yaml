@@ -1,6 +1,7 @@
-# The operator under its own ServiceAccount, with a Role in this one namespace, for the Keycloak in
-# `keycloak.yaml` and the realm import in `realm.yaml`. Another name of either, or a Keycloak that
-# reads other objects, needs its names here.
+# The operator's ServiceAccount, and a Role in the one namespace it runs in and watches. The Role
+# names the objects of a `Keycloak` called `example`, with the Secrets `keycloak-db` and
+# `keycloak-tls`, and of a realm import called `demo-realm`. Other names, or a `Keycloak` that reads
+# other objects, need theirs here.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: oxidized-key-operator}
@@ -66,21 +67,3 @@ kind: RoleBinding
 metadata: {name: oxidized-key-operator}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: oxidized-key-operator}
 subjects: [{kind: ServiceAccount, name: oxidized-key-operator}]
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: oxidized-key-operator}
-spec:
-  replicas: 1
-  # Never two operators at once: there is no leader election.
-  strategy: {type: Recreate}
-  selector: {matchLabels: {app: oxidized-key-operator}}
-  template:
-    metadata: {labels: {app: oxidized-key-operator}}
-    spec:
-      serviceAccountName: oxidized-key-operator
-      containers:
-        - name: operator
-          image: localhost/oxidized-key-operator:dev
-          # The image is loaded into the cluster, not pulled.
-          imagePullPolicy: Never

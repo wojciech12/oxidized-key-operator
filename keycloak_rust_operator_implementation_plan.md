@@ -185,6 +185,8 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 
 **Rust concepts you will learn:** multi-stage builds, `musl` targets.
 
+**Measured** on arm64, goals only: the image is 16.3 MB (5.4 MB gzipped), and the operator's resident memory is about 8 MB with one `Keycloak` and one finished realm import on `kind`.
+
 **Verify and understand:** the image runs in `kind` with the manifests. The example from step 6 reconciles. Run `upstream-check` once by hand and read the diff it reports.
 
 ## 6. Hegel property-test workflow (steps 2 and 3)

@@ -6,17 +6,18 @@ Run these from the repository root. They use a kind cluster and kubeconfig of th
 export KIND_EXPERIMENTAL_PROVIDER=podman KUBECONFIG="$PWD/target/kubeconfig"
 kind create cluster --name oxidized-key
 
-podman build -f hack/kind/Containerfile -t localhost/oxidized-key-operator:dev .
+podman build -t localhost/oxidized-key-operator:dev .
 podman save -o target/operator.tar localhost/oxidized-key-operator:dev
 kind load image-archive --name oxidized-key target/operator.tar
 
-cargo run --bin crdgen | kubectl apply -f -
+kubectl apply -f deploy/
+kubectl wait --for=condition=Established crd/keycloaks.k8s.keycloak.org --timeout=60s
 kubectl create secret generic keycloak-db \
   --from-literal=username=keycloak --from-literal=password="$(openssl rand -hex 16)"
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=keycloak.example.test \
   -keyout target/tls.key -out target/tls.crt
 kubectl create secret tls keycloak-tls --key target/tls.key --cert target/tls.crt
-kubectl apply -f hack/kind/postgres.yaml -f hack/kind/operator.yaml -f hack/kind/keycloak.yaml
+kubectl apply -f hack/kind/postgres.yaml -f hack/kind/keycloak.yaml
 
 kubectl wait keycloak/example --for=condition=Ready --timeout=15m
 
@@ -31,7 +32,7 @@ To sign in to the imported realm, point `keycloak.example.test` at `127.0.0.1` i
 kubectl port-forward service/example-service 8443
 ```
 
-The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which Kubernetes does not let anyone change. A StatefulSet made by an earlier build of the operator must be deleted once, with `kubectl delete statefulset example --cascade=foreground`, which keeps the StatefulSet until its pods are gone, so that no new pod starts beside an old one; until then the `Keycloak` reports the refused update. Then the operator creates it and its pods again. Apply the CRD again too, for `startOptimized`.
+The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which Kubernetes does not let anyone change. A StatefulSet made by an earlier build of the operator must be deleted once, with `kubectl delete statefulset example --cascade=foreground`, which keeps the StatefulSet until its pods are gone, so that no new pod starts beside an old one; until then the `Keycloak` reports the refused update. Then the operator creates it and its pods again. Apply the CRDs in `deploy/` again too, for `startOptimized`.
 
 Delete it with `kind delete cluster --name oxidized-key`.
 

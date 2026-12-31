@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: oxidized-key-operator}
+spec:
+  replicas: 1
+  # Never two operators at once: there is no leader election.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: oxidized-key-operator}}
+  template:
+    metadata: {labels: {app: oxidized-key-operator}}
+    spec:
+      serviceAccountName: oxidized-key-operator
+      containers:
+        - name: operator
+          # No image is published: this is the one you build from the Dockerfile. Put it on your
+          # nodes under this name, or name your registry's copy here.
+          image: localhost/oxidized-key-operator:dev

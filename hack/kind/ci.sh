@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the operator on a fresh kind cluster, under the Role of `operator.yaml`, with a stand-in
+# Runs the operator on a fresh kind cluster, installed from the manifests in `deploy/`, with a stand-in
 # Keycloak image, and checks what a live loop shows that the unit tests cannot. Run it from the
 # repository root. ENGINE is the container engine: docker in CI, podman on a Mac. CLUSTER is the
 # kind cluster, which must be the current kubectl context.
@@ -50,7 +50,7 @@ pass() { kubectl annotate keycloak example "ci-pass=$1" --overwrite >/dev/null; 
 
 # Images: the operator, and two stand-ins with different names, so that changing the image is a
 # real change.
-$ENGINE build -q -f hack/kind/Containerfile -t localhost/oxidized-key-operator:dev .
+$ENGINE build -q -t localhost/oxidized-key-operator:dev .
 $ENGINE build -q -f hack/kind/stand-in.Containerfile -t localhost/keycloak-stand-in:one .
 $ENGINE tag localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two
 for image in localhost/oxidized-key-operator:dev localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two; do
@@ -58,9 +58,8 @@ for image in localhost/oxidized-key-operator:dev localhost/keycloak-stand-in:one
   kind load image-archive --name "$CLUSTER" "$WORK/image.tar"
 done
 
-cargo run --locked --quiet --bin crdgen | kubectl apply -f -
+kubectl apply -f deploy/
 kubectl wait --for=condition=Established crd/keycloaks.k8s.keycloak.org --timeout=60s
-kubectl apply -f hack/kind/operator.yaml
 kubectl create secret generic keycloak-db --from-literal=username=keycloak --from-literal=password="$DB_PASSWORD"
 kubectl apply -f - <<'YAML'
 apiVersion: k8s.keycloak.org/v2beta1
