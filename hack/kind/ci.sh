@@ -45,6 +45,7 @@ pod_uids() { kubectl get pods -l "$SEL" -o jsonpath='{.items[*].metadata.uid}' |
 # Set by the caller: the UIDs of the pods that must all be replaced.
 replaced() { [ -z "$(comm -12 <(echo "$old") <(pod_uids))" ]; }
 restarted() { [ "$(kubectl get pods -l "$SEL" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sort -n | tail -1)" -ge 1 ]; }
+ingress_gone() { ! kubectl get ingress example-ingress >/dev/null 2>&1; }
 pass() { kubectl annotate keycloak example "ci-pass=$1" --overwrite >/dev/null; sleep "$PASS"; }
 
 # Images: the operator, and two stand-ins with different names, so that changing the image is a
@@ -143,7 +144,12 @@ done
 echo "$samples samples, never two images"
 
 echo "other Ingress: kept, and a pass with no change rewrites nothing"
+# The operator's own Ingress is on by default. Turning it off removes that one, then someone else's
+# Ingress takes its name.
+kubectl patch keycloak example --type merge -p '{"spec":{"ingress":{"enabled":false}}}'
+wait_for 120 ingress_gone
 kubectl create ingress example-ingress --rule=other.example.test/=example-service:8080
+sleep "$PASS"
 versions() {
   kubectl get keycloak/example statefulset/example service/example-service \
     service/example-discovery networkpolicy/example-network-policy secret/example-initial-admin \
