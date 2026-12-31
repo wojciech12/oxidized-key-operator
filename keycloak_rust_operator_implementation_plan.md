@@ -20,7 +20,7 @@
 - A daily upstream check.
 - A live Java process for comparison.
 
-**Parity claim:** the builders match recorded output of the official operator for the recorded inputs, except five named fields (section 5, step 7). This plan does not claim 1:1 parity, and does not claim zero YAML diff. The admin password is random, and two annotations hash text made by Java's serializer, so a zero-diff comparison is not reachable. The Java builders would also need a Quarkus runtime and JDK 21 or newer, which the recorded-output comparison avoids.
+**Parity claim:** the builders match recorded output of the official operator for the recorded inputs, except six named fields and the order of the telemetry attributes (section 5, step 7). This plan does not claim 1:1 parity, and does not claim zero YAML diff. The admin password is random, and three annotations hash text made by Java's serializer, so a zero-diff comparison is not reachable. The Java builders would also need a Quarkus runtime and JDK 21 or newer, which the recorded-output comparison avoids.
 
 ## 2. Accepted cuts
 
@@ -167,9 +167,9 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 ### Step 7 — Comparison with recorded output
 
 **What changes**
-- Record the official operator's output once: the resources it creates, about twelve per CR, for the example CRs, without the `resources` in their `podTemplate`, and a few variants that use only the thirteen fields. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
+- Record the official operator's output once: what it creates for this repository's example resources, without the `resources` in their `podTemplate`, and for a few variants that use only the thirteen fields. That is up to six objects for a `Keycloak`, and a Job for each realm import. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
 - Render the same inputs with our builders and compare the Services, StatefulSet, Ingress, NetworkPolicy, admin Secret and import Job, with a structural diff (`similar` crate). The NetworkPolicy must be in this list, or the test would pass without it.
-- Five fields are ignored, and only these five: the random admin password, the two annotations that hash text made by Java, the StatefulSet's `podManagementPolicy` and our `cache-hash` annotation. No recorded input sets `resources` or `imagePullSecrets` in `podTemplate`, which we keep and upstream replaces, or `affinity`, `tolerations` or `priorityClassName`, which our import Job keeps and upstream's clears.
+- Six fields are ignored, and only these six: the random admin password, the `update-hash` and `watched-secret-hash` annotations, the value of the `watched-configmap-hash` annotation, the StatefulSet's `podManagementPolicy` and our `cache-hash` annotation. The three `operator.keycloak.org` hashes are of text made by Java. The telemetry and tracing resource attributes are compared in any order, because upstream writes them in the order of a Java `HashMap`. No recorded input sets `resources` or `imagePullSecrets` in `podTemplate`, which we keep and upstream replaces, or `affinity`, `tolerations` or `priorityClassName`, which our import Job keeps and upstream's clears.
 
 **Rust concepts you will learn:** file reading, structural diffs.
 
@@ -204,5 +204,5 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 | 4 | First live loop | `async`, `tokio`, `Arc`, `?` | Keycloak pods `Ready` in `kind` |
 | 5 | Safe updates | `match` over state | Image change never overlaps old and new pods |
 | 6 | Realm import | `serde_json::Value`, enums | Realm imported and signed in to |
-| 7 | Comparison with recorded output | file IO, `similar` | Matches, except five named fields |
+| 7 | Comparison with recorded output | file IO, `similar` | Matches, except six named fields and the attribute order |
 | 8 | Image and manifests | `musl`, multi-stage builds | Example reconciles from the manifests |

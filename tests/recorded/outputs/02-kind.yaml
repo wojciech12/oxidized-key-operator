@@ -1,0 +1,415 @@
+# Built by the official keycloak-operator 26.8.4. Written by ../record/record.sh.
+---
+apiVersion: "v1"
+kind: "Secret"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+  name: "example-initial-admin"
+  namespace: "identity"
+data:
+  username: "dGVtcC1hZG1pbg=="
+  password: "NmNjNWI3NzU3YThkNGQwZmFmMjdlMjY3YTJiNjJiZGI="
+type: "kubernetes.io/basic-auth"
+---
+apiVersion: "apps/v1"
+kind: "StatefulSet"
+metadata:
+  annotations:
+    operator.keycloak.org/migrating: "false"
+    operator.keycloak.org/watching-secrets: "true"
+    operator.keycloak.org/update-hash: "8a5988126a728738cf609e13b191dc724e2db85221aa8f0ba083f6c5c2fc6e00"
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+  name: "example"
+  namespace: "identity"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: "keycloak"
+      app.kubernetes.io/managed-by: "keycloak-operator"
+      app.kubernetes.io/instance: "example"
+  serviceName: "example-discovery"
+  template:
+    metadata:
+      annotations:
+        operator.keycloak.org/watched-secret-hash: "a706500109c1d406dd3bc398405a1270901947da605b437cffe37b08231e5589"
+      labels:
+        app: "keycloak"
+        app.kubernetes.io/managed-by: "keycloak-operator"
+        app.kubernetes.io/instance: "example"
+        app.kubernetes.io/component: "server"
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - "-Djgroups.bind.address=$(POD_IP)"
+        - "--verbose"
+        - "start"
+        env:
+        - name: "KC_HOSTNAME"
+          value: "keycloak.example.test"
+        - name: "KC_HTTP_PORT"
+          value: "8080"
+        - name: "KC_HTTPS_PORT"
+          value: "8443"
+        - name: "KC_HTTPS_CERTIFICATE_FILE"
+          value: "/mnt/certificates/tls.crt"
+        - name: "KC_HTTPS_CERTIFICATE_KEY_FILE"
+          value: "/mnt/certificates/tls.key"
+        - name: "KC_DB"
+          value: "postgres"
+        - name: "KC_DB_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "keycloak-db"
+        - name: "KC_DB_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "keycloak-db"
+        - name: "KC_DB_URL_DATABASE"
+          value: "keycloak"
+        - name: "KC_DB_URL_HOST"
+          value: "postgres"
+        - name: "KC_BOOTSTRAP_ADMIN_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "example-initial-admin"
+        - name: "KC_BOOTSTRAP_ADMIN_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "example-initial-admin"
+        - name: "KC_HEALTH_ENABLED"
+          value: "true"
+        - name: "KC_CACHE"
+          value: "ispn"
+        - name: "POD_IP"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "status.podIP"
+        - name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "spec.nodeName"
+        - name: "KC_CACHE_EMBEDDED_NODE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "metadata.name"
+        - name: "KC_TELEMETRY_SERVICE_NAME"
+          value: "example"
+        - name: "KC_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "k8s.namespace.name=identity"
+        image: "quay.io/keycloak/keycloak:26.8.4"
+        imagePullPolicy: "Always"
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: "/health/live"
+            port: 9000
+            scheme: "HTTPS"
+          periodSeconds: 10
+        name: "keycloak"
+        ports:
+        - containerPort: 8443
+          name: "https"
+          protocol: "TCP"
+        - containerPort: 8080
+          name: "http"
+          protocol: "TCP"
+        - containerPort: 9000
+          name: "management"
+          protocol: "TCP"
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: "/health/ready"
+            port: 9000
+            scheme: "HTTPS"
+          periodSeconds: 10
+        resources:
+          limits:
+            memory: "2Gi"
+          requests:
+            memory: "1700Mi"
+        startupProbe:
+          failureThreshold: 600
+          httpGet:
+            path: "/health/started"
+            port: 9000
+            scheme: "HTTPS"
+          periodSeconds: 1
+        volumeMounts:
+        - mountPath: "/mnt/certificates"
+          name: "keycloak-tls-certificates"
+      dnsPolicy: "ClusterFirst"
+      restartPolicy: "Always"
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app: "keycloak"
+            app.kubernetes.io/managed-by: "keycloak-operator"
+            app.kubernetes.io/instance: "example"
+            app.kubernetes.io/component: "server"
+        maxSkew: 1
+        topologyKey: "topology.kubernetes.io/zone"
+        whenUnsatisfiable: "ScheduleAnyway"
+      - labelSelector:
+          matchLabels:
+            app: "keycloak"
+            app.kubernetes.io/managed-by: "keycloak-operator"
+            app.kubernetes.io/instance: "example"
+            app.kubernetes.io/component: "server"
+        maxSkew: 1
+        topologyKey: "kubernetes.io/hostname"
+        whenUnsatisfiable: "ScheduleAnyway"
+      volumes:
+      - name: "keycloak-tls-certificates"
+        secret:
+          optional: false
+          secretName: "keycloak-tls"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+  name: "example-service"
+  namespace: "identity"
+spec:
+  ports:
+  - name: "https"
+    port: 8443
+    protocol: "TCP"
+    targetPort: 8443
+  - name: "management"
+    port: 9000
+    protocol: "TCP"
+  selector:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+  name: "example-discovery"
+  namespace: "identity"
+spec:
+  clusterIP: "None"
+  ports:
+  - name: "tcp"
+    port: 7800
+    protocol: "TCP"
+  publishNotReadyAddresses: true
+  selector:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+---
+apiVersion: "networking.k8s.io/v1"
+kind: "Ingress"
+metadata:
+  annotations:
+    route.openshift.io/termination: "passthrough"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+  name: "example-ingress"
+  namespace: "identity"
+spec:
+  rules:
+  - host: "keycloak.example.test"
+    http:
+      paths:
+      - backend:
+          service:
+            name: "example-service"
+            port:
+              name: "https"
+        pathType: "ImplementationSpecific"
+---
+apiVersion: "networking.k8s.io/v1"
+kind: "NetworkPolicy"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "example"
+  name: "example-network-policy"
+  namespace: "identity"
+spec:
+  ingress:
+  - ports:
+    - port: 8443
+      protocol: "TCP"
+  - from:
+    - podSelector:
+        matchLabels:
+          app: "keycloak"
+          app.kubernetes.io/managed-by: "keycloak-operator"
+          app.kubernetes.io/instance: "example"
+    ports:
+    - port: 7800
+      protocol: "TCP"
+    - port: 57800
+      protocol: "TCP"
+  - ports:
+    - port: 9000
+      protocol: "TCP"
+  podSelector:
+    matchLabels:
+      app: "keycloak"
+      app.kubernetes.io/managed-by: "keycloak-operator"
+      app.kubernetes.io/instance: "example"
+  policyTypes:
+  - "Ingress"
+---
+apiVersion: "batch/v1"
+kind: "Job"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "demo-realm"
+  name: "demo-realm"
+  namespace: "identity"
+spec:
+  template:
+    metadata:
+      annotations:
+        operator.keycloak.org/watched-secret-hash: "a706500109c1d406dd3bc398405a1270901947da605b437cffe37b08231e5589"
+      labels:
+        app: "keycloak-realm-import"
+        app.kubernetes.io/managed-by: "keycloak-operator"
+        app.kubernetes.io/instance: "example"
+        app.kubernetes.io/component: "server"
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - "--verbose"
+        - "import"
+        - "--file=/mnt/realm-import/demo-realm.json"
+        - "--override=false"
+        command:
+        - "/opt/keycloak/bin/kc.sh"
+        env:
+        - name: "KC_HOSTNAME"
+          value: "keycloak.example.test"
+        - name: "KC_HTTP_PORT"
+          value: "8080"
+        - name: "KC_HTTPS_PORT"
+          value: "8443"
+        - name: "KC_HTTPS_CERTIFICATE_FILE"
+          value: "/mnt/certificates/tls.crt"
+        - name: "KC_HTTPS_CERTIFICATE_KEY_FILE"
+          value: "/mnt/certificates/tls.key"
+        - name: "KC_DB"
+          value: "postgres"
+        - name: "KC_DB_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "keycloak-db"
+        - name: "KC_DB_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "keycloak-db"
+        - name: "KC_DB_URL_DATABASE"
+          value: "keycloak"
+        - name: "KC_DB_URL_HOST"
+          value: "postgres"
+        - name: "KC_BOOTSTRAP_ADMIN_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "example-initial-admin"
+        - name: "KC_BOOTSTRAP_ADMIN_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "example-initial-admin"
+        - name: "POD_IP"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "status.podIP"
+        - name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "spec.nodeName"
+        - name: "KC_CACHE_EMBEDDED_NODE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "metadata.name"
+        - name: "KC_TELEMETRY_SERVICE_NAME"
+          value: "example"
+        - name: "KC_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "k8s.namespace.name=identity"
+        - name: "KC_CACHE"
+          value: "local"
+        - name: "DEMO_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "demo-user"
+              optional: false
+        image: "quay.io/keycloak/keycloak:26.8.4"
+        imagePullPolicy: "Always"
+        name: "keycloak"
+        ports:
+        - containerPort: 8443
+          name: "https"
+          protocol: "TCP"
+        - containerPort: 8080
+          name: "http"
+          protocol: "TCP"
+        - containerPort: 9000
+          name: "management"
+          protocol: "TCP"
+        resources:
+          limits:
+            memory: "2Gi"
+          requests:
+            memory: "1700Mi"
+        volumeMounts:
+        - mountPath: "/mnt/certificates"
+          name: "keycloak-tls-certificates"
+        - mountPath: "/mnt/realm-import/"
+          name: "example-demo-realm-volume"
+          readOnly: true
+      dnsPolicy: "ClusterFirst"
+      restartPolicy: "Never"
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: "keycloak-tls-certificates"
+        secret:
+          optional: false
+          secretName: "keycloak-tls"
+      - name: "example-demo-realm-volume"
+        secret:
+          secretName: "example-demo-realm"

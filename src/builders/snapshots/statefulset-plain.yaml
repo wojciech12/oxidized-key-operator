@@ -11,6 +11,7 @@ metadata:
     operator.keycloak.org/watching-secrets: "true"
     operator.keycloak.org/update-hash: UPDATE
 spec:
+  replicas: 1
   selector: {matchLabels: *labels}
   serviceName: example-discovery
   podManagementPolicy: Parallel

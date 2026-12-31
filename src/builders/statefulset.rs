@@ -240,7 +240,8 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
     Ok(StatefulSet {
         metadata: set_metadata,
         spec: StatefulSetSpec {
-            replicas: kc.spec.instances,
+            // Upstream writes the default into the resource before it builds anything.
+            replicas: kc.spec.instances.or(Some(1)),
             selector: LabelSelector {
                 match_labels: Some(instance_labels(kc)),
                 ..Default::default()

@@ -30,6 +30,7 @@ tracing-subscriber = "0.3.24"
 [dev-dependencies]
 # Exact: Hegel is in beta, so the pin moves only on purpose.
 hegeltest = "=0.54.10"
+similar = "3.3.0"
 
 [lints.clippy]
 all = "warn"
