@@ -28,4 +28,6 @@ jobs:
       - uses: helm/kind-action@v1
         with:
           cluster_name: oxidized-key
+          # The Kubernetes version the operator is built against (k8s-openapi `v1_37`).
+          node_image: kindest/node:v1.37.0
       - run: hack/kind/ci.sh
