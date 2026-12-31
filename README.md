@@ -14,6 +14,8 @@ kubectl apply -n <namespace> -f deploy/
 
 The operator watches the one namespace it runs in. Its Role in [`deploy/rbac.yaml`](deploy/rbac.yaml) names the objects it may read and change: edit those names to match your `Keycloak` before you apply it.
 
+To update, apply `deploy/` of the new tag in the same way. An update from 0.1.0 restarts the Keycloak pods once. That version put a plain SHA-256 of the Secrets on the pods. If all of those Secrets could be guessed, as with a weak `example-initial-admin` made by hand and no TLS Secret, anyone who may read pods could test the guesses on it. Old copies stay in the StatefulSet's ControllerRevisions and in realm import Jobs, so change such passwords.
+
 At each Keycloak release, run the `Upstream check` workflow with the new tag. It reports what upstream changed in its operator as an `upstream-drift` issue.
 
 ## Publish a version

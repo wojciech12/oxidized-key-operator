@@ -46,6 +46,20 @@ pub fn build_admin_secret(kc: &Keycloak) -> Secret {
     }
 }
 
+/// A random value to hash together with the Secrets the pods read. The pod template publishes that
+/// hash, and without the value anyone who reads pods could test guesses of a weak password on it.
+pub fn build_hash_key(kc: &Keycloak) -> Secret {
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    Secret {
+        metadata: metadata(kc, format!("{}-secret-hash-key", kc.name_any())),
+        data: Some(BTreeMap::from([(
+            "key".into(),
+            ByteString(key.into_bytes()),
+        )])),
+        ..Default::default()
+    }
+}
+
 /// The HTTP Service and the headless Service through which the pods find each other.
 pub fn build_services(kc: &Keycloak) -> (Service, Service) {
     let name = kc.name_any();
@@ -541,6 +555,21 @@ mod tests {
             build_admin_secret(&kc).data.unwrap()["password"].0,
             password
         );
+    }
+
+    // Intent: CVE-2026-136451, the published hash of the Secrets confirms no guess, so what is hashed
+    // with them cannot be guessed either.
+    #[test]
+    fn hash_key_is_random() {
+        let key = || {
+            let data = build_hash_key(&keycloak("{}")).data.unwrap();
+            data["key"].0.clone()
+        };
+        let first = key();
+
+        assert_eq!(first.len(), 32);
+        assert!(first.iter().all(u8::is_ascii_hexdigit));
+        assert_ne!(key(), first);
     }
 
     // Intent: names from upstream, whose admin Secret name is cut to what a label may hold.

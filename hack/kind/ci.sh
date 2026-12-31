@@ -102,10 +102,21 @@ wait_for 300 cond_is Ready True
 
 echo "owner: every child names the Keycloak"
 for object in statefulset/example service/example-service service/example-discovery \
-  networkpolicy/example-network-policy secret/example-initial-admin; do
+  networkpolicy/example-network-policy secret/example-initial-admin secret/example-secret-hash-key; do
   owner=$(kubectl get "$object" -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')
   [ "$owner" = Keycloak/example ] || fail "$object is owned by '$owner'"
 done
+
+echo "watched Secrets: the right guess of every password cannot be told from the annotation"
+sha() { sha256sum | cut -d' ' -f1; }
+data_sha() { kubectl get secret "$1" -o json | jq -cjS .data | sha; }
+# What version 0.1.0 published, which anyone who reads pods could compute for each guess.
+guess=$(printf '{"example-initial-admin":"%s","keycloak-db":"%s"}' \
+  "$(data_sha example-initial-admin)" "$(data_sha keycloak-db)" | sha)
+published=$(kubectl get statefulset example \
+  -o jsonpath='{.spec.template.metadata.annotations.operator\.keycloak\.org/watched-secret-hash}')
+[ -n "$published" ] || fail "no hash is published, so a changed Secret would restart nothing"
+[ "$published" != "$guess" ] || fail "the annotation is the plain hash of the Secrets"
 
 echo "env entry: only a name is an empty variable, a value with a Secret is refused"
 names=$(kubectl get statefulset example -o jsonpath='{.spec.template.spec.containers[0].env[*].name}')

@@ -19,7 +19,7 @@ rules:
   # No `list` or `watch`: the operator reads only what is named here.
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [example-initial-admin, keycloak-db, keycloak-tls]
+    resourceNames: [example-initial-admin, example-secret-hash-key, keycloak-db, keycloak-tls]
     verbs: [get]
   # `resourceNames` cannot limit `create`, so those rules name none. ConfigMaps need a `get` rule
   # like the one for Secrets once a Keycloak refers to one.

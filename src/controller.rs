@@ -23,7 +23,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::builders::{
-    Hashes, MIGRATING, RECREATE, UPDATE_REASON, build_admin_secret, build_ingress,
+    Hashes, MIGRATING, RECREATE, UPDATE_REASON, build_admin_secret, build_hash_key, build_ingress,
     build_network_policy, build_services, build_statefulset, config_map_hash, secret_hash,
 };
 use crate::crd::{Condition, ConditionStatus, Keycloak, KeycloakStatus};
@@ -133,10 +133,9 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
     let namespace = kc.namespace().unwrap_or_default();
     let secrets = Api::<Secret>::namespaced(client.clone(), &namespace);
     // Never updated: Keycloak reads the password only when it creates the cluster.
-    let admin = owned(kc, build_admin_secret(kc));
-    if secrets.get_opt(&admin.name_any()).await?.is_none() {
-        secrets.create(&PostParams::default(), &admin).await?;
-    }
+    create_once(&secrets, owned(kc, build_admin_secret(kc))).await?;
+    // Never updated either: another key is another hash, which rolls the pods.
+    let hash_key = create_once(&secrets, owned(kc, build_hash_key(kc))).await?;
 
     // The NetworkPolicy goes first, so that no pod runs without it.
     apply(client, kc, build_network_policy(kc)).await?;
@@ -152,6 +151,8 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
     let draft = build_statefulset(kc, &Hashes::default(), None, &[])?;
     let (secret_names, config_maps) = references(&draft.spec.template.spec.unwrap_or_default());
     let mut hashes = Hashes::default();
+    let key_hash = secret_hash(&hash_key);
+    hashes.secrets.insert(hash_key.name_any(), key_hash);
     for (name, optional) in secret_names {
         match secrets.get_opt(&name).await? {
             Some(secret) => drop(hashes.secrets.insert(name, secret_hash(&secret))),
@@ -182,6 +183,14 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
         .await?;
     let set = build_statefulset(kc, &hashes, current.as_ref(), &pods.items)?;
     Ok(apply(client, kc, set).await?)
+}
+
+/// Returns the Secret as the cluster has it, which can be an older one than `secret`.
+async fn create_once(secrets: &Api<Secret>, secret: Secret) -> Result<Secret, kube::Error> {
+    match secrets.get_opt(&secret.name_any()).await? {
+        Some(found) => Ok(found),
+        None => secrets.create(&PostParams::default(), &secret).await,
+    }
 }
 
 /// With an owner reference, deleting the parent removes the object.
