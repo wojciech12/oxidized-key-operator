@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The Publish workflow runs these checks first.
+  workflow_call:
 
 permissions:
   contents: read
@@ -24,7 +26,11 @@ jobs:
 
   # The operator on a kind cluster, under its own Role, with a stand-in Keycloak image. See hack/kind/ci.sh.
   kind:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The processor types of the published image, amd64 and arm64.
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: helm/kind-action@v1

@@ -1,13 +1,14 @@
 # The test cluster
 
-Run these from the repository root. They use a kind cluster and kubeconfig of their own, on Podman.
+Run these from the repository root. They use a kind cluster and kubeconfig of their own, on Podman. Your build takes the image name in `deploy/operator.yaml`, so the cluster runs it instead of the published image.
 
 ```sh
 export KIND_EXPERIMENTAL_PROVIDER=podman KUBECONFIG="$PWD/target/kubeconfig"
 kind create cluster --name oxidized-key
 
-podman build -t localhost/oxidized-key-operator:dev .
-podman save -o target/operator.tar localhost/oxidized-key-operator:dev
+image=$(sed -n 's/^ *image: //p' deploy/operator.yaml)
+podman build -t "$image" .
+podman save -o target/operator.tar "$image"
 kind load image-archive --name oxidized-key target/operator.tar
 
 kubectl apply -f deploy/
