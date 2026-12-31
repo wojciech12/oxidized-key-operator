@@ -30,4 +30,6 @@ jobs:
           cluster_name: oxidized-key
           # The Kubernetes version the operator is built against (k8s-openapi `v1_37`).
           node_image: kindest/node:v1.37.0
+          # kind must be new enough to start that node image; v0.31 fails on its kubeadm config.
+          version: v0.33.0
       - run: hack/kind/ci.sh
