@@ -19,3 +19,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo nextest run --locked
+
+  # The operator on a kind cluster, under its own Role, with a stand-in Keycloak image. See hack/kind/ci.sh.
+  kind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: helm/kind-action@v1
+      - run: hack/kind/ci.sh
