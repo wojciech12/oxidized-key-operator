@@ -154,7 +154,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 
 **What changes**
 - `KeycloakRealmImport` (`v2beta1`) with `keycloakCRName`, `realm` and `placeholders`. The `realm` object is marked `x-kubernetes-preserve-unknown-fields: true`.
-- Placeholders map a name to a key in a Secret. The operator fills them into the realm from the Secrets, as upstream does, so realm secrets stay in Secrets. The filled realm goes into a generated Secret, never into the CR or the logs.
+- Placeholders map a name to a key in a Secret. The import Job gets each as a variable of that name and Keycloak fills `${NAME}` in the realm, as upstream does, so realm secrets stay in the Secrets that hold them. The operator never reads them. It writes the realm, unfilled, into a generated Secret.
 - A write-and-read-back test: the realm stored by the API server keeps all its content and is not `{}`.
 - The reconcile waits until the target `Keycloak` is `Ready`.
 - The import Job (`batch/v1`, running `kc.sh import`) is created once. The operator never patches it, because its template is immutable. Editing a realm resource does not import it again, as upstream documents. Cost: the realm schema is not checked against upstream's 153 named realm properties, so a typo in a realm key is accepted.

@@ -1,9 +1,11 @@
-//! Prints the CRD the operator installs.
+//! Prints the CRDs the operator installs.
 
 use kube::CustomResourceExt;
-use oxidized_key_operator::crd::Keycloak;
+use oxidized_key_operator::crd::{Keycloak, KeycloakRealmImport};
 
 fn main() -> Result<(), serde_saphyr::SerializeError> {
-    print!("{}", serde_saphyr::to_string(&Keycloak::crd())?);
+    for crd in [Keycloak::crd(), KeycloakRealmImport::crd()] {
+        print!("---\n{}", serde_saphyr::to_string(&crd)?);
+    }
     Ok(())
 }

@@ -193,6 +193,37 @@ pub enum ConditionStatus {
     Unknown,
 }
 
+#[derive(CustomResource, Serialize, Deserialize, Clone, Debug, JsonSchema)]
+#[kube(
+    group = "k8s.keycloak.org",
+    version = "v2beta1",
+    kind = "KeycloakRealmImport",
+    namespaced,
+    status = "KeycloakRealmImportStatus"
+)]
+pub struct KeycloakRealmImportSpec {
+    /// The `Keycloak`, in the same namespace, that gets the realm.
+    #[serde(rename = "keycloakCRName")]
+    pub keycloak_cr_name: String,
+    // Raw JSON: the realm has hundreds of properties, and the API server keeps every one.
+    #[schemars(schema_with = "any_object")]
+    pub realm: Value,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placeholders: BTreeMap<String, Placeholder>,
+}
+
+/// Where the value of one `${NAME}` in the realm is kept.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct Placeholder {
+    pub secret: SecretKeySelector,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+pub struct KeycloakRealmImportStatus {
+    #[serde(default)]
+    pub conditions: Vec<Condition>,
+}
+
 /// Stops the API server from pruning the fields inside an object the schema does not describe.
 fn any_object(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "object", "x-kubernetes-preserve-unknown-fields": true })
@@ -243,5 +274,42 @@ mod tests {
                 "unsupported",
             ]
         );
+    }
+
+    // Intent: plan step 6, `realm` is marked `x-kubernetes-preserve-unknown-fields: true`.
+    #[test]
+    fn crd_keeps_every_field_of_a_realm() {
+        let crd = serde_json::to_value(KeycloakRealmImport::crd()).unwrap();
+        let realm = crd
+            .pointer("/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/realm")
+            .unwrap();
+
+        assert_eq!(realm["x-kubernetes-preserve-unknown-fields"], true);
+    }
+
+    // Intent: plan step 6, "the realm stored by the API server keeps all its content and is not
+    // `{}`".
+    #[tokio::test]
+    #[ignore = "writes to the cluster of the current kubeconfig, which needs the CRD"]
+    async fn stored_realm_keeps_all_its_content() {
+        let realm = serde_json::json!({
+            "realm": "read-back",
+            "enabled": true,
+            "users": [{"username": "ada", "attributes": {"team": ["a", "b"]}}],
+            "unknownToAnyone": {"nested": {"number": 7, "empty": {}}},
+        });
+        let spec = serde_json::json!({ "keycloakCRName": "no-such", "realm": realm });
+        let import = KeycloakRealmImport::new("read-back", serde_json::from_value(spec).unwrap());
+        let client = kube::Client::try_default().await.unwrap();
+        let imports: kube::Api<KeycloakRealmImport> = kube::Api::default_namespaced(client);
+
+        imports.create(&Default::default(), &import).await.unwrap();
+        let stored = imports.get("read-back").await;
+        imports
+            .delete("read-back", &Default::default())
+            .await
+            .unwrap();
+
+        assert_eq!(stored.unwrap().spec.realm, realm);
     }
 }

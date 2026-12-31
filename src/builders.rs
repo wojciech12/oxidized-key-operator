@@ -2,8 +2,10 @@
 //! the release in `hack/upstream-watch/release`. No async runtime and no Kubernetes client here
 //! (plan rule 7).
 
+mod realm_import;
 mod statefulset;
 
+pub use realm_import::build_realm_secret;
 pub use statefulset::{Hashes, build_statefulset, config_map_hash, secret_hash};
 pub(crate) use statefulset::{MIGRATING, RECREATE, UPDATE_REASON};
 

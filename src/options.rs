@@ -21,6 +21,8 @@ pub enum ConfigError {
     ProbeOptionFromSecret(String),
     #[error("cache.configMapFile: needs both a name and a key")]
     IncompleteCacheFile,
+    #[error("realm: needs its name in the field `realm`")]
+    UnnamedRealm,
 }
 
 /// Set unless `additionalOptions` names them. They rank with `additionalOptions`, above `env`.
