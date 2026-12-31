@@ -30,7 +30,7 @@ const PAUSE: &str = "operator.keycloak.org/pause";
 const FIELD_MANAGER: &str = "oxidized-key-operator";
 /// Upstream's poll interval. No Secret is watched, so this is also how late a change is noticed.
 const REQUEUE: Duration = Duration::from_secs(60);
-/// Upstream's retry interval, while a `Keycloak` is not ready.
+/// Upstream's retry interval, while a `Keycloak` is not ready, has an error or rolls out an update.
 const RETRY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +79,8 @@ pub async fn run(client: Client) {
 ))]
 async fn reconcile(kc: Arc<Keycloak>, context: Arc<Context>) -> Result<Action, kube::Error> {
     if paused(&kc) || kc.metadata.deletion_timestamp.is_some() {
-        // Removing the annotation is a change to the resource, which starts the next pass.
+        // Removing the annotation is a change to the resource, which starts the next pass. A
+        // deleted resource has no next one.
         return Ok(Action::await_change());
     }
     let applied = apply_children(&kc, &context.client).await;
@@ -362,8 +363,8 @@ mod tests {
         };
 
         let first = status(&kc, Ok(&set), at(100));
-        // Intent: the review's fix 2, the retry after 10 s until Ready with no error and no
-        // rolling update, else 60 s.
+        // Intent: plan step 4, a retry after 10 s until Ready with no error and no rolling
+        // update, else 60 s.
         assert_eq!(next_pass(&first), REQUEUE);
         let mut rolling = set.clone();
         rolling.status.as_mut().unwrap().update_revision = Some("b".into());

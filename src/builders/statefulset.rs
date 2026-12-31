@@ -28,11 +28,12 @@ pub(crate) const MIGRATING: &str = "operator.keycloak.org/migrating";
 pub(crate) const RECREATE: &str = "operator.keycloak.org/recreate-update";
 pub(crate) const UPDATE_REASON: &str = "operator.keycloak.org/update-reason";
 const UPDATE_HASH: &str = "operator.keycloak.org/update-hash";
-/// Ours, on the pod template: which cache file the pods run with, its content included.
+/// Ours, on the pod template: which cache file the pods run with, wherever it was named, and the
+/// content of the cache ConfigMap.
 const CACHE_HASH: &str = "operator.keycloak.org/cache-hash";
 
 /// The hashes of what the pods read, by name. A change in one changes the pod template, which rolls
-/// the pods.
+/// the pods, or stops them all first when it is the cache ConfigMap.
 #[derive(Default)]
 pub struct Hashes {
     pub secrets: BTreeMap<String, String>,
@@ -157,16 +158,6 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
         "operator.keycloak.org/watched-secret-hash".into(),
         json_hash(&hashes.secrets),
     );
-    let cache = kc.spec.cache.as_ref();
-    if let Some(file) = cache.and_then(|c| c.config_map_file.as_ref()) {
-        // The Kubernetes type reads a missing name or key as empty.
-        if file.name.is_empty() || file.key.is_empty() {
-            return Err(ConfigError::IncompleteCacheFile);
-        }
-        let content = hashes.config_maps.get(&file.name);
-        let cache = json_hash(&(&file.name, &file.key, content));
-        annotations.insert(CACHE_HASH.into(), cache);
-    }
     let mut set_annotations = BTreeMap::from([
         (MIGRATING.into(), "false".into()),
         (
@@ -210,6 +201,15 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
     if pod.containers.is_empty() {
         pod.containers.push(Container::default());
     }
+    let cache_file = kc
+        .spec
+        .cache
+        .as_ref()
+        .and_then(|c| c.config_map_file.as_ref());
+    // The Kubernetes type reads a missing name or key as empty.
+    if cache_file.is_some_and(|file| file.name.is_empty() || file.key.is_empty()) {
+        return Err(ConfigError::IncompleteCacheFile);
+    }
     let (volumes, mounts): (Vec<_>, Vec<_>) = volumes(&kc.spec).into_iter().unzip();
     if !volumes.is_empty() {
         // Ahead of the template's own, as upstream orders them.
@@ -220,6 +220,16 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
         );
     }
     keycloak_container(kc, &mut pod.containers[0])?;
+    // `additionalOptions`, `env` and the template can name the cache file too.
+    let mut env = pod.containers[0].env.iter().flatten();
+    let variable = env.find(|v| v.name == "KC_CACHE_CONFIG_FILE");
+    let mut volumes = pod.volumes.iter().flatten();
+    let volume = volumes.find(|volume| volume.name == CACHE_VOLUME);
+    let map = volume.and_then(|v| v.config_map.as_ref()).map(|c| &c.name);
+    if variable.is_some() || map.is_some() {
+        let content = map.and_then(|name| hashes.config_maps.get(name));
+        annotations.insert(CACHE_HASH.into(), json_hash(&(variable, map, content)));
+    }
     // What separates a rolling update from a change of hashes alone.
     let server = (&pod.containers[0].args, &pod.containers[0].env);
     set_annotations.insert(UPDATE_HASH.into(), json_hash(&server));
@@ -346,7 +356,7 @@ fn keycloak_container(kc: &Keycloak, container: &mut Container) -> Result<(), Co
     if args.is_empty() {
         args.extend(["--verbose".into(), "start".into()]);
     }
-    // A custom image is taken to be built already.
+    // Unless `startOptimized` says otherwise, a custom image is taken to be built already.
     if kc.spec.start_optimized.unwrap_or(kc.spec.image.is_some()) {
         args.push("--optimized".into());
     }
@@ -636,6 +646,11 @@ mod tests {
                 "Image changed registry.example.test/keycloak:1 -> registry.example.test/keycloak:2",
             ),
             (cache, "Cache changed"),
+            (
+                "{instances: 2, image: 'registry.example.test/keycloak:1', \
+                 additionalOptions: [{name: cache-config-file, value: cache/other.xml}]}",
+                "Cache changed",
+            ),
         ];
         for (new, reason) in cases {
             let running = live(built(&keycloak(old), None), 1, 1, 2);
@@ -700,12 +715,25 @@ mod tests {
         let edits = tc.draw(gs::integers::<usize>().min_value(0).max_value(60));
         // After the edits, the operator, the status and the pods take turns until all is done.
         for step in 0..edits + 3 * 16 {
+            // One edit to three turns of each of the others, so that pods get to run between edits.
             let action = match step.checked_sub(edits) {
-                None => tc.draw(gs::integers::<u8>().min_value(0).max_value(3)),
+                None => match tc.draw(gs::integers::<u8>().min_value(0).max_value(9)) {
+                    0 => 0,
+                    random => (random - 1) % 3 + 1,
+                },
                 Some(turn) => (turn % 3) as u8 + 1,
             };
             match action {
-                0 => wanted = tc.draw(wanted_state()),
+                // One part at a time, so that a change of the cache alone is common.
+                0 => {
+                    let next = tc.draw(wanted_state());
+                    match tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
+                        0 => wanted.0 = next.0,
+                        1 => wanted.1 = next.1,
+                        2 => wanted.2.0 = next.2.0,
+                        _ => wanted.2.1 = next.2.1,
+                    }
+                }
                 1 => {
                     let next = build(wanted, Some(&set));
                     if next.spec.template != set.spec.template {
@@ -747,8 +775,8 @@ mod tests {
         assert_eq!(pods, vec![(wanted.1, wanted.2); wanted.0]);
     }
 
-    // Intent: the captain's pick of upstream's `startOptimized`; unset, a custom image is taken to
-    // be prebuilt.
+    // Intent: plan section 3, upstream's `startOptimized`; unset, a custom image is taken to be
+    // prebuilt.
     #[test]
     fn start_optimized_overrides_what_the_image_says() {
         let cases = [

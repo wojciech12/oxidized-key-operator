@@ -26,8 +26,8 @@ spec:
         team: identity
       annotations:
         operator.keycloak.org/watched-secret-hash: HASH
-        # SHA-256 of `[name, key, content hash]`: no content was given.
-        operator.keycloak.org/cache-hash: 211f5db9e2a6a7a8463eba9649122345ff674450a4428dc634e5fb2f9461e19b
+        # SHA-256 of `[variable, ConfigMap, content hash]`: no content was given.
+        operator.keycloak.org/cache-hash: 6c6cc7b490efe2470a018c78a92448ce6b30f2c566a92de441fa02381e4c844f
         operator.keycloak.org/watched-configmap-hash: CONFIGMAPS
     spec:
       restartPolicy: Always
