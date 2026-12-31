@@ -177,7 +177,7 @@ fn value<T: ToString>(field: &Option<T>) -> Option<ValueSource> {
 }
 
 /// Upstream's `getKeycloakOptionEnvVarName`.
-fn env_name(option: &str) -> String {
+pub(crate) fn env_name(option: &str) -> String {
     let mut name: String = option
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
