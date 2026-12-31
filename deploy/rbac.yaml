@@ -37,6 +37,10 @@ rules:
     resources: [statefulsets]
     resourceNames: [example]
     verbs: [get, patch]
+  # Old pods outlive a deleted StatefulSet, and no new one may start beside them.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses, networkpolicies]
     verbs: [create]

@@ -124,7 +124,7 @@ fn build(input: &Path) -> Vec<Value> {
     let kc: Keycloak = serde_json::from_value(documents.next().unwrap()).unwrap();
     // The annotations for watched ConfigMaps come from the hashes, which the controller reads from
     // the cluster. Their content changes only the ignored hashes.
-    let draft = build_statefulset(&kc, &Hashes::default(), None).unwrap();
+    let draft = build_statefulset(&kc, &Hashes::default(), None, &[]).unwrap();
     let pod = draft.spec.template.spec.unwrap();
     let hashes = Hashes {
         config_maps: pod
@@ -135,7 +135,7 @@ fn build(input: &Path) -> Vec<Value> {
             .collect(),
         ..Default::default()
     };
-    let set: StatefulSet = build_statefulset(&kc, &hashes, None).unwrap();
+    let set: StatefulSet = build_statefulset(&kc, &hashes, None, &[]).unwrap();
 
     let (http, discovery) = build_services(&kc);
     let mut built = vec![

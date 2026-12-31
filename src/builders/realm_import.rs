@@ -242,7 +242,7 @@ mod tests {
     #[hegel::composite]
     fn any_server(tc: &TestCase) -> (Keycloak, StatefulSet) {
         let kc = tc.draw(any_keycloak());
-        let set = build_statefulset(&kc, &Hashes::default(), None);
+        let set = build_statefulset(&kc, &Hashes::default(), None, &[]);
         tc.assume(set.is_ok());
         (kc, set.unwrap())
     }
