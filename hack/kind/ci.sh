@@ -12,7 +12,18 @@ SEL=app.kubernetes.io/instance=example
 PASS=5
 DB_PASSWORD=$(openssl rand -hex 16)
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+# On a failure, the cluster as it is, for the log.
+dump() {
+  kubectl get keycloak,statefulset,pods -o wide || true
+  kubectl describe pods -l "$SEL" || true
+  kubectl logs deployment/oxidized-key-operator --tail=200 || true
+}
+cleanup() {
+  local status=$?
+  [ "$status" -eq 0 ] || dump
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
 # wait_for SECONDS COMMAND...: runs COMMAND once a second until it succeeds.
@@ -33,7 +44,7 @@ is_ready() { cond_is Ready True && ready_replicas_is 2; }
 pod_uids() { kubectl get pods -l "$SEL" -o jsonpath='{.items[*].metadata.uid}' | tr ' ' '\n' | sort; }
 # Set by the caller: the UIDs of the pods that must all be replaced.
 replaced() { [ -z "$(comm -12 <(echo "$old") <(pod_uids))" ]; }
-restarted() { [ "$(kubectl get pods -l "$SEL" -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')" -ge 1 ]; }
+restarted() { [ "$(kubectl get pods -l "$SEL" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sort -n | tail -1)" -ge 1 ]; }
 pass() { kubectl annotate keycloak example "ci-pass=$1" --overwrite >/dev/null; sleep "$PASS"; }
 
 # Images: the operator, and two stand-ins with different names, so that changing the image is a
