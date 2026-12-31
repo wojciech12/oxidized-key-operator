@@ -5,7 +5,7 @@
 mod realm_import;
 mod statefulset;
 
-pub use realm_import::build_realm_secret;
+pub use realm_import::{build_import_job, build_realm_secret};
 pub use statefulset::{Hashes, build_statefulset, config_map_hash, secret_hash};
 pub(crate) use statefulset::{MIGRATING, RECREATE, UPDATE_REASON};
 
@@ -527,7 +527,7 @@ mod tests {
 
     /// The options generator's spec, plus the fields only the builders read.
     #[hegel::composite]
-    fn any_keycloak(tc: &TestCase) -> Keycloak {
+    pub(super) fn any_keycloak(tc: &TestCase) -> Keycloak {
         let mut spec = tc.draw(keycloak_spec());
         spec.instances = tc.draw(gs::optional(gs::integers()));
         spec.image = tc.draw(gs::optional(gs::text()));
