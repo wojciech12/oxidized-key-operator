@@ -17,8 +17,8 @@ pub enum ConfigError {
     PodTemplate(#[source] serde_json::Error),
     #[error("unsupported.podTemplate: unknown fields {0}")]
     PodTemplateUnknownFields(String),
-    #[error("additionalOptions: {0} sets the probes, so it cannot be read from a Secret")]
-    ProbeOptionFromSecret(String),
+    #[error("additionalOptions: {0} sets the probes, so it needs a `value`, not a `secret`")]
+    ProbeOptionWithoutValue(String),
     #[error("cache.configMapFile: needs both a name and a key")]
     IncompleteCacheFile,
     #[error("realm: needs its name in the field `realm`")]
@@ -45,7 +45,7 @@ pub(crate) fn build_env<const F: usize, const P: usize>(
     options.extend(
         spec.env
             .iter()
-            .map(|entry| env_var(entry.name.clone(), &entry.source)),
+            .map(|entry| env_var(entry.name.clone(), entry.source.as_ref())),
     );
 
     // Highest level first, so keeping the first of each name applies the precedence.
@@ -138,7 +138,7 @@ fn first_class_options(spec: &KeycloakSpec) -> impl Iterator<Item = EnvVar> {
         ),
     ]
     .into_iter()
-    .filter_map(|(name, source)| Some(env_var(env_name(name), &source?)))
+    .filter_map(|(name, source)| Some(env_var(env_name(name), Some(&source?))))
     // Upstream leaves out a blank value. Blank is Java's `trim`: nothing above the space character.
     .filter(|option| {
         option
@@ -154,15 +154,15 @@ fn additional_options(spec: &KeycloakSpec) -> impl Iterator<Item = EnvVar> {
     let defaults = DEFAULT_OPTIONS
         .into_iter()
         .filter(|(name, _)| !spec.additional_options.iter().any(|o| o.name == *name))
-        .map(|(name, value)| env_var(env_name(name), &ValueSource::Value(value.into())));
+        .map(|(name, value)| env_var(env_name(name), Some(&ValueSource::Value(value.into()))));
     let given = spec.additional_options.iter().flat_map(|option| {
-        let variable = env_var(env_name(&option.name), &option.source);
+        let variable = env_var(env_name(&option.name), option.source.as_ref());
         // Upstream gives the default names no companion, even when the resource sets them.
         let is_default = DEFAULT_OPTIONS.iter().any(|(name, _)| *name == option.name);
         let companion = (!is_default).then(|| {
             env_var(
                 variable.name.replacen("KC_", "KCKEY_", 1),
-                &ValueSource::Value(option.name.clone()),
+                Some(&ValueSource::Value(option.name.clone())),
             )
         });
         [Some(variable), companion].into_iter().flatten()
@@ -189,14 +189,20 @@ pub(crate) fn env_name(option: &str) -> String {
     format!("KC_{}", name.to_ascii_uppercase())
 }
 
-fn env_var(name: String, source: &ValueSource) -> EnvVar {
+/// As upstream, an entry with only a name gives a variable without a value, which the pod reads as
+/// empty.
+fn env_var(name: String, source: Option<&ValueSource>) -> EnvVar {
     match source {
-        ValueSource::Value(value) => EnvVar {
+        None => EnvVar {
+            name,
+            ..Default::default()
+        },
+        Some(ValueSource::Value(value)) => EnvVar {
             name,
             value: Some(value.clone()),
             ..Default::default()
         },
-        ValueSource::Secret(secret) => EnvVar {
+        Some(ValueSource::Secret(secret)) => EnvVar {
             name,
             value_from: Some(EnvVarSource {
                 secret_key_ref: Some(secret.clone()),
@@ -224,7 +230,10 @@ pub(crate) mod tests {
         options
             .iter()
             .map(|option| match &option.value_from {
-                None => format!("{}={}", option.name, option.value.as_deref().unwrap_or("")),
+                None => match &option.value {
+                    Some(value) => format!("{}={value}", option.name),
+                    None => option.name.clone(),
+                },
                 Some(source) => match &source.secret_key_ref {
                     Some(secret) => format!("{}<-{}/{}", option.name, secret.name, secret.key),
                     None => format!("{}<-field", option.name),
@@ -237,7 +246,7 @@ pub(crate) mod tests {
     // port of upstream's option names, order and `KCKEY_` companions.
     #[test]
     fn spec_maps_to_upstreams_variables() {
-        let cases: [(&str, &[&str]); 7] = [
+        let cases: [(&str, &[&str]); 8] = [
             (
                 "{db: {vendor: postgres}}",
                 &["KC_DB=postgres", "KC_HEALTH_ENABLED=true", "KC_CACHE=ispn"],
@@ -317,6 +326,17 @@ pub(crate) mod tests {
                     "KC_DB_PASSWORD<-keycloak-options/password",
                     "KCKEY_DB_PASSWORD=db-password",
                     "JAVA_OPTS_APPEND=-Dexample=true",
+                ],
+            ),
+            // Only a name: upstream sets the variable without a value, a default's too.
+            (
+                "{additionalOptions: [{name: log-level}, {name: cache}], env: [{name: TZ}]}",
+                &[
+                    "KC_HEALTH_ENABLED=true",
+                    "KC_LOG_LEVEL",
+                    "KCKEY_LOG_LEVEL=log-level",
+                    "KC_CACHE",
+                    "TZ",
                 ],
             ),
             (
@@ -405,15 +425,17 @@ pub(crate) mod tests {
         if names_variables && tc.draw(gs::booleans()) {
             name = env_name(&name);
         }
-        let source = if tc.draw(gs::booleans()) {
-            ValueSource::Value(tc.draw(gs::text()))
-        } else {
-            ValueSource::Secret(SecretKeySelector {
-                name: tc.draw(gs::text()),
-                key: tc.draw(gs::text()),
-                optional: None,
-            })
-        };
+        let source = tc.draw(gs::booleans()).then(|| {
+            if tc.draw(gs::booleans()) {
+                ValueSource::Value(tc.draw(gs::text()))
+            } else {
+                ValueSource::Secret(SecretKeySelector {
+                    name: tc.draw(gs::text()),
+                    key: tc.draw(gs::text()),
+                    optional: None,
+                })
+            }
+        });
         ValueOrSecret { name, source }
     }
 
@@ -462,7 +484,7 @@ pub(crate) mod tests {
         let template_env: Vec<EnvVar> = tc
             .draw(gs::vecs(entry(true)))
             .iter()
-            .map(|entry| env_var(entry.name.clone(), &entry.source))
+            .map(|entry| env_var(entry.name.clone(), entry.source.as_ref()))
             .collect();
 
         KeycloakSpec {
@@ -543,11 +565,16 @@ pub(crate) mod tests {
         let (option, variable, first_class) = tc.draw(gs::sampled_from(COLLISIONS.to_vec()));
         let in_template = tc.draw(gs::booleans());
         let in_first_class = first_class.filter(|_| tc.draw(gs::booleans()));
-        let in_additional = tc.draw(gs::booleans());
-        let in_env = tc.draw(gs::booleans());
-        let entry = |name: &str, from: &str| ValueOrSecret {
+        // `Some(None)` is an entry with only a name.
+        let level = |value: &'static str| {
+            tc.draw(gs::booleans())
+                .then(|| tc.draw(gs::booleans()).then_some(value))
+        };
+        let in_additional = level("additional");
+        let in_env = level("env");
+        let entry = |name: &str, value: Option<&str>| ValueOrSecret {
             name: name.into(),
-            source: ValueSource::Value(from.into()),
+            source: value.map(|value| ValueSource::Value(value.into())),
         };
 
         // A random spec in which only the drawn levels set the variable.
@@ -575,27 +602,31 @@ pub(crate) mod tests {
         if in_template {
             template_env.push(json!({"name": variable, "value": "template"}));
         }
-        if in_additional {
-            spec.additional_options.push(entry(option, "additional"));
+        if let Some(value) = in_additional {
+            spec.additional_options.push(entry(option, value));
         }
-        if in_env {
-            spec.env.push(entry(variable, "env"));
+        if let Some(value) = in_env {
+            spec.env.push(entry(variable, value));
         }
         spec.unsupported = Some(UnsupportedSpec {
             pod_template: Some(json!({"spec": {"containers": [{"env": template_env}]}})),
         });
 
         let default = DEFAULT_OPTIONS.iter().find(|(name, _)| *name == option);
+        let shown = |value: Option<&str>| match value {
+            Some(value) => format!("{variable}={value}"),
+            None => variable.into(),
+        };
         let expected = if in_template {
             Some(format!("{variable}=template"))
         } else if let Some((_, rendered)) = in_first_class {
             Some(rendered.to_string())
-        } else if in_additional {
-            Some(format!("{variable}=additional"))
+        } else if let Some(value) = in_additional {
+            Some(shown(value))
         } else if let Some((_, value)) = default {
             Some(format!("{variable}={value}"))
         } else {
-            in_env.then(|| format!("{variable}=env"))
+            in_env.map(shown)
         };
 
         let options = build_env(&spec, [], []).unwrap();

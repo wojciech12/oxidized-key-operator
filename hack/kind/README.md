@@ -32,7 +32,7 @@ To sign in to the imported realm, point `keycloak.example.test` at `127.0.0.1` i
 kubectl port-forward service/example-service 8443
 ```
 
-The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which Kubernetes does not let anyone change. A StatefulSet made by an earlier build of the operator must be deleted once, with `kubectl delete statefulset example --cascade=foreground`, which keeps the StatefulSet until its pods are gone, so that no new pod starts beside an old one; until then the `Keycloak` reports the refused update. Then the operator creates it and its pods again. Apply the CRDs in `deploy/` again too, for `startOptimized`.
+The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which Kubernetes does not let anyone change. A StatefulSet made by an earlier build of the operator must be deleted once, with `kubectl delete statefulset example --cascade=foreground`, which keeps the StatefulSet until its pods are gone, so that no new pod starts beside an old one; until then the `Keycloak` reports the refused update. Then the operator creates it and its pods again. Apply the CRDs in `deploy/` again too, for `startOptimized` and for `env` and `additionalOptions` entries with only a name.
 
 Delete it with `kind delete cluster --name oxidized-key`.
 

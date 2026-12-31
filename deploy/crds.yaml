@@ -22,12 +22,18 @@ spec:
             properties:
               additionalOptions:
                 items:
+                  anyOf:
+                  - oneOf:
+                    - required:
+                      - value
+                    - required:
+                      - secret
+                  - {}
                   description: One entry of `additionalOptions` or `env`.
-                  oneOf:
-                  - required:
-                    - value
-                  - required:
+                  not:
+                    required:
                     - secret
+                    - value
                   properties:
                     name:
                       type: string
@@ -129,12 +135,18 @@ spec:
                 type: object
               env:
                 items:
+                  anyOf:
+                  - oneOf:
+                    - required:
+                      - value
+                    - required:
+                      - secret
+                  - {}
                   description: One entry of `additionalOptions` or `env`.
-                  oneOf:
-                  - required:
-                    - value
-                  - required:
+                  not:
+                    required:
                     - secret
+                    - value
                   properties:
                     name:
                       type: string

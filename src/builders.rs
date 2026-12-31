@@ -221,7 +221,7 @@ pub fn build_network_policy(kc: &Keycloak) -> NetworkPolicy {
 fn option_is(spec: &KeycloakSpec, name: &str, default: bool) -> bool {
     match spec.additional_options.iter().rfind(|o| o.name == name) {
         Some(option) => {
-            matches!(&option.source, ValueSource::Value(v) if v.eq_ignore_ascii_case("true"))
+            matches!(&option.source, Some(ValueSource::Value(v)) if v.eq_ignore_ascii_case("true"))
         }
         None => default,
     }
@@ -463,7 +463,7 @@ mod tests {
         let off = |name: &str, value: &str| {
             format!("{{additionalOptions: [{{name: {name}, value: '{value}'}}]}}")
         };
-        let cases: [(String, Vec<&str>); 8] = [
+        let cases: [(String, Vec<&str>); 9] = [
             ("{}".into(), vec![http, &jgroups, management]),
             (TLS.into(), vec![https, &jgroups, management]),
             (
@@ -480,6 +480,11 @@ mod tests {
                 vec![http, &jgroups, management],
             ),
             (off("health-enabled", "false"), vec![http, &jgroups]),
+            // Only a name: upstream reads the missing value as not `true`.
+            (
+                "{additionalOptions: [{name: health-enabled}]}".into(),
+                vec![http, &jgroups],
+            ),
             (
                 off("legacy-observability-interface", "TRUE"),
                 vec![http, &jgroups],
@@ -598,11 +603,11 @@ mod tests {
         ];
         if tc.draw(gs::booleans()) {
             let (name, value) = tc.draw(gs::sampled_from(given.to_vec()));
-            let source = if tc.draw(gs::booleans()) {
-                ValueSource::Value(value.into())
-            } else {
-                ValueSource::Secret(Default::default())
-            };
+            let source = tc.draw(gs::sampled_from(vec![
+                Some(ValueSource::Value(value.into())),
+                Some(ValueSource::Secret(Default::default())),
+                None,
+            ]));
             spec.additional_options.push(ValueOrSecret {
                 name: name.into(),
                 source,
@@ -611,7 +616,7 @@ mod tests {
         if tc.draw(gs::booleans()) {
             spec.env.push(ValueOrSecret {
                 name: "KC_TRACING_RESOURCE_ATTRIBUTES".into(),
-                source: ValueSource::Value("b=2,a=1,c=3".into()),
+                source: Some(ValueSource::Value("b=2,a=1,c=3".into())),
             });
         }
         if let Some(features) = &mut spec.features
