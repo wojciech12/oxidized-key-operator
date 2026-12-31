@@ -9,6 +9,7 @@ metadata:
   annotations:
     operator.keycloak.org/migrating: "false"
     operator.keycloak.org/watching-secrets: "true"
+    operator.keycloak.org/update-hash: UPDATE
 spec:
   selector: {matchLabels: *labels}
   serviceName: example-discovery

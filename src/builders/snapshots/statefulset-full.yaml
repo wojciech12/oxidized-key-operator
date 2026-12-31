@@ -9,6 +9,8 @@ metadata:
   annotations:
     operator.keycloak.org/migrating: "false"
     operator.keycloak.org/watching-secrets: "true"
+    operator.keycloak.org/watching-configmaps: "true"
+    operator.keycloak.org/update-hash: UPDATE
 spec:
   replicas: 2
   selector: {matchLabels: *labels}
@@ -23,6 +25,7 @@ spec:
         team: identity
       annotations:
         operator.keycloak.org/watched-secret-hash: HASH
+        operator.keycloak.org/watched-configmap-hash: CONFIGMAPS
     spec:
       restartPolicy: Always
       terminationGracePeriodSeconds: 90

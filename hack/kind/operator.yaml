@@ -34,7 +34,7 @@ rules:
   - apiGroups: [apps]
     resources: [statefulsets]
     resourceNames: [example]
-    verbs: [patch]
+    verbs: [get, patch]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses, networkpolicies]
     verbs: [create]
