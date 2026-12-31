@@ -433,8 +433,8 @@ fn probe(spec: &KeycloakSpec) -> Result<HTTPGetAction, ConfigError> {
     // Upstream reads an option kept in a Secret from the cluster, which a builder cannot do.
     let option = |name: &str| match spec.additional_options.iter().find(|o| o.name == name) {
         Some(option) => match &option.source {
-            ValueSource::Value(value) => Ok(Some(value.as_str())),
-            ValueSource::Secret(_) => Err(ConfigError::ProbeOptionFromSecret(name.into())),
+            Some(ValueSource::Value(value)) => Ok(Some(value.as_str())),
+            _ => Err(ConfigError::ProbeOptionWithoutValue(name.into())),
         },
         None => Ok(None),
     };
@@ -764,6 +764,12 @@ mod tests {
                 "KC_TELEMETRY_RESOURCE_ATTRIBUTES",
                 None,
             ),
+            // Only a name.
+            (
+                "{env: [{name: KC_TRACING_RESOURCE_ATTRIBUTES}]}",
+                "KC_TRACING_RESOURCE_ATTRIBUTES",
+                Some("k8s.namespace.name=sso"),
+            ),
         ];
         for (spec, name, value) in cases {
             let set = built(&keycloak(spec), None);
@@ -1069,10 +1075,14 @@ mod tests {
             error("{unsupported: {podTemplate: {sepc: {}, spec: {containers: [{imagee: a}]}}}}"),
             "unsupported.podTemplate: unknown fields sepc, spec.containers.0.imagee"
         );
-        assert_eq!(
-            error("{additionalOptions: [{name: http-relative-path, secret: {name: s, key: k}}]}"),
-            "additionalOptions: http-relative-path sets the probes, so it cannot be read from a Secret"
-        );
+        for source in ["", ", secret: {name: s, key: k}"] {
+            assert_eq!(
+                error(&format!(
+                    "{{additionalOptions: [{{name: http-relative-path{source}}}]}}"
+                )),
+                "additionalOptions: http-relative-path sets the probes, so it needs a `value`, not a `secret`"
+            );
+        }
     }
 
     // Intent: plan step 3, "Secret hashes use SHA-256 over the Secret data".

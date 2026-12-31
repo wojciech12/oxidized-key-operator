@@ -142,11 +142,14 @@ pub struct TruststoreSource {
 
 /// One entry of `additionalOptions` or `env`.
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+// The schema of an optional flattened enum accepts every combination, so this refuses an entry
+// with both.
+#[schemars(extend("not" = {"required": ["value", "secret"]}))]
 pub struct ValueOrSecret {
     pub name: String,
     // `flatten` puts the variant's key, `value` or `secret`, next to `name`.
     #[serde(flatten)]
-    pub source: ValueSource,
+    pub source: Option<ValueSource>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]

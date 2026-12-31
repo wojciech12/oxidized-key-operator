@@ -89,6 +89,7 @@ spec:
     database: keycloak
     usernameSecret: {name: keycloak-db, key: username}
     passwordSecret: {name: keycloak-db, key: password}
+  env: [{name: NAME_ONLY}]
   unsupported:
     podTemplate:
       spec:
@@ -103,6 +104,13 @@ for object in statefulset/example service/example-service service/example-discov
   owner=$(kubectl get "$object" -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')
   [ "$owner" = Keycloak/example ] || fail "$object is owned by '$owner'"
 done
+
+echo "env entry: only a name is an empty variable, a value with a Secret is refused"
+names=$(kubectl get statefulset example -o jsonpath='{.spec.template.spec.containers[0].env[*].name}')
+[[ " $names " == *" NAME_ONLY "* ]] || fail "the variables are: $names"
+both='{"spec":{"env":[{"name":"BOTH","value":"a","secret":{"name":"keycloak-db","key":"password"}}]}}'
+answer=$(kubectl patch keycloak example --type merge --dry-run=server -p "$both" 2>&1) || true
+[[ "$answer" == *"spec.env[0]"* ]] || fail "the API server answered: $answer"
 
 echo "admin password: kept over passes"
 password=$(kubectl get secret example-initial-admin -o jsonpath='{.data.password}')
