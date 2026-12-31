@@ -1,0 +1,402 @@
+# Built by the official keycloak-operator 26.8.4. Written by ../record/record.sh.
+---
+apiVersion: "v1"
+kind: "Secret"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+  name: "metrics-initial-admin"
+  namespace: "identity"
+data:
+  username: "dGVtcC1hZG1pbg=="
+  password: "NDVmY2U5YzA2MThmNDA5Zjk0YTkzNTA4NmYxYWVkZGQ="
+type: "kubernetes.io/basic-auth"
+---
+apiVersion: "apps/v1"
+kind: "StatefulSet"
+metadata:
+  annotations:
+    operator.keycloak.org/migrating: "false"
+    operator.keycloak.org/watching-secrets: "true"
+    operator.keycloak.org/update-hash: "f5fcd27ee308e2ddb8a577c249ba3300b9a3275377ad99ddb0b271b56da04cd2"
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+  name: "metrics"
+  namespace: "identity"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: "keycloak"
+      app.kubernetes.io/managed-by: "keycloak-operator"
+      app.kubernetes.io/instance: "metrics"
+  serviceName: "metrics-discovery"
+  template:
+    metadata:
+      annotations:
+        operator.keycloak.org/watched-secret-hash: "60ae432afb1d30bac8116def0d7e5a7673f4f587a42643af25babbc13733ec3e"
+      labels:
+        app: "keycloak"
+        app.kubernetes.io/managed-by: "keycloak-operator"
+        app.kubernetes.io/instance: "metrics"
+        app.kubernetes.io/component: "server"
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - "-Djgroups.bind.address=$(POD_IP)"
+        - "--verbose"
+        - "start"
+        env:
+        - name: "KC_BOOTSTRAP_ADMIN_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "metrics-initial-admin"
+        - name: "KC_BOOTSTRAP_ADMIN_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "metrics-initial-admin"
+        - name: "KC_CACHE"
+          value: "ispn"
+        - name: "KC_METRICS_ENABLED"
+          value: "true"
+        - name: "KCKEY_METRICS_ENABLED"
+          value: "metrics-enabled"
+        - name: "KC_HEALTH_ENABLED"
+          value: "false"
+        - name: "KC_HTTP_MANAGEMENT_SCHEME"
+          value: "http"
+        - name: "KCKEY_HTTP_MANAGEMENT_SCHEME"
+          value: "http-management-scheme"
+        - name: "KC_HTTP_MANAGEMENT_RELATIVE_PATH"
+          value: "/management/"
+        - name: "KCKEY_HTTP_MANAGEMENT_RELATIVE_PATH"
+          value: "http-management-relative-path"
+        - name: "KC_CACHE_STACK"
+          value: "kubernetes"
+        - name: "KCKEY_CACHE_STACK"
+          value: "cache-stack"
+        - name: "KC_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "k8s.namespace.name=kept,deployment.environment=test"
+        - name: "KCKEY_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "telemetry-resource-attributes"
+        - name: "KC_LOG_LEVEL"
+          valueFrom:
+            secretKeyRef:
+              key: "level"
+              name: "logging"
+        - name: "KCKEY_LOG_LEVEL"
+          value: "log-level"
+        - name: "POD_IP"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "status.podIP"
+        - name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "spec.nodeName"
+        - name: "KC_CACHE_EMBEDDED_NODE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "metadata.name"
+        - name: "KC_TELEMETRY_SERVICE_NAME"
+          value: "metrics"
+        image: "quay.io/keycloak/keycloak:26.8.4"
+        imagePullPolicy: "Always"
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: "/management/health/live"
+            port: 9000
+            scheme: "HTTP"
+          periodSeconds: 10
+        name: "keycloak"
+        ports:
+        - containerPort: 8443
+          name: "https"
+          protocol: "TCP"
+        - containerPort: 8080
+          name: "http"
+          protocol: "TCP"
+        - containerPort: 9000
+          name: "management"
+          protocol: "TCP"
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: "/management/health/ready"
+            port: 9000
+            scheme: "HTTP"
+          periodSeconds: 10
+        resources:
+          limits:
+            memory: "2Gi"
+          requests:
+            memory: "1700Mi"
+        startupProbe:
+          failureThreshold: 600
+          httpGet:
+            path: "/management/health/started"
+            port: 9000
+            scheme: "HTTP"
+          periodSeconds: 1
+      dnsPolicy: "ClusterFirst"
+      restartPolicy: "Always"
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app: "keycloak"
+            app.kubernetes.io/managed-by: "keycloak-operator"
+            app.kubernetes.io/instance: "metrics"
+            app.kubernetes.io/component: "server"
+        maxSkew: 1
+        topologyKey: "topology.kubernetes.io/zone"
+        whenUnsatisfiable: "ScheduleAnyway"
+      - labelSelector:
+          matchLabels:
+            app: "keycloak"
+            app.kubernetes.io/managed-by: "keycloak-operator"
+            app.kubernetes.io/instance: "metrics"
+            app.kubernetes.io/component: "server"
+        maxSkew: 1
+        topologyKey: "kubernetes.io/hostname"
+        whenUnsatisfiable: "ScheduleAnyway"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+  name: "metrics-service"
+  namespace: "identity"
+spec:
+  ports:
+  - name: "http"
+    port: 8080
+    protocol: "TCP"
+    targetPort: 8080
+  - name: "management"
+    port: 9000
+    protocol: "TCP"
+  selector:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+  name: "metrics-discovery"
+  namespace: "identity"
+spec:
+  clusterIP: "None"
+  ports:
+  - name: "tcp"
+    port: 7800
+    protocol: "TCP"
+  publishNotReadyAddresses: true
+  selector:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+---
+apiVersion: "networking.k8s.io/v1"
+kind: "Ingress"
+metadata:
+  annotations:
+    route.openshift.io/termination: "edge"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+  name: "metrics-ingress"
+  namespace: "identity"
+spec:
+  rules:
+  - http:
+      paths:
+      - backend:
+          service:
+            name: "metrics-service"
+            port:
+              name: "http"
+        pathType: "ImplementationSpecific"
+---
+apiVersion: "networking.k8s.io/v1"
+kind: "NetworkPolicy"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "metrics"
+  name: "metrics-network-policy"
+  namespace: "identity"
+spec:
+  ingress:
+  - ports:
+    - port: 8080
+      protocol: "TCP"
+  - from:
+    - podSelector:
+        matchLabels:
+          app: "keycloak"
+          app.kubernetes.io/managed-by: "keycloak-operator"
+          app.kubernetes.io/instance: "metrics"
+    ports:
+    - port: 7800
+      protocol: "TCP"
+    - port: 57800
+      protocol: "TCP"
+  - ports:
+    - port: 9000
+      protocol: "TCP"
+  podSelector:
+    matchLabels:
+      app: "keycloak"
+      app.kubernetes.io/managed-by: "keycloak-operator"
+      app.kubernetes.io/instance: "metrics"
+  policyTypes:
+  - "Ingress"
+---
+apiVersion: "batch/v1"
+kind: "Job"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "two-values"
+  name: "two-values"
+  namespace: "identity"
+spec:
+  template:
+    metadata:
+      annotations:
+        operator.keycloak.org/watched-secret-hash: "60ae432afb1d30bac8116def0d7e5a7673f4f587a42643af25babbc13733ec3e"
+      labels:
+        app: "keycloak-realm-import"
+        app.kubernetes.io/managed-by: "keycloak-operator"
+        app.kubernetes.io/instance: "metrics"
+        app.kubernetes.io/component: "server"
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - "--verbose"
+        - "import"
+        - "--file=/mnt/realm-import/metrics-realm.json"
+        - "--override=false"
+        command:
+        - "/opt/keycloak/bin/kc.sh"
+        env:
+        - name: "KC_BOOTSTRAP_ADMIN_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "metrics-initial-admin"
+        - name: "KC_BOOTSTRAP_ADMIN_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "metrics-initial-admin"
+        - name: "KC_METRICS_ENABLED"
+          value: "true"
+        - name: "KCKEY_METRICS_ENABLED"
+          value: "metrics-enabled"
+        - name: "KC_HTTP_MANAGEMENT_SCHEME"
+          value: "http"
+        - name: "KCKEY_HTTP_MANAGEMENT_SCHEME"
+          value: "http-management-scheme"
+        - name: "KC_HTTP_MANAGEMENT_RELATIVE_PATH"
+          value: "/management/"
+        - name: "KCKEY_HTTP_MANAGEMENT_RELATIVE_PATH"
+          value: "http-management-relative-path"
+        - name: "KCKEY_CACHE_STACK"
+          value: "cache-stack"
+        - name: "KC_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "k8s.namespace.name=kept,deployment.environment=test"
+        - name: "KCKEY_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "telemetry-resource-attributes"
+        - name: "KC_LOG_LEVEL"
+          valueFrom:
+            secretKeyRef:
+              key: "level"
+              name: "logging"
+        - name: "KCKEY_LOG_LEVEL"
+          value: "log-level"
+        - name: "POD_IP"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "status.podIP"
+        - name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "spec.nodeName"
+        - name: "KC_CACHE_EMBEDDED_NODE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "metadata.name"
+        - name: "KC_TELEMETRY_SERVICE_NAME"
+          value: "metrics"
+        - name: "KC_CACHE"
+          value: "local"
+        - name: "NAME"
+          valueFrom:
+            secretKeyRef:
+              key: "name"
+              name: "realm-values"
+              optional: false
+        - name: "TITLE"
+          valueFrom:
+            secretKeyRef:
+              key: "title"
+              name: "realm-values"
+              optional: false
+        image: "quay.io/keycloak/keycloak:26.8.4"
+        imagePullPolicy: "Always"
+        name: "keycloak"
+        ports:
+        - containerPort: 8443
+          name: "https"
+          protocol: "TCP"
+        - containerPort: 8080
+          name: "http"
+          protocol: "TCP"
+        - containerPort: 9000
+          name: "management"
+          protocol: "TCP"
+        resources:
+          limits:
+            memory: "2Gi"
+          requests:
+            memory: "1700Mi"
+        volumeMounts:
+        - mountPath: "/mnt/realm-import/"
+          name: "metrics-metrics-realm-volume"
+          readOnly: true
+      dnsPolicy: "ClusterFirst"
+      restartPolicy: "Never"
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: "metrics-metrics-realm-volume"
+        secret:
+          secretName: "metrics-metrics-realm"

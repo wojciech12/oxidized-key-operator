@@ -1,0 +1,22 @@
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata: {name: metrics, namespace: identity}
+spec:
+  additionalOptions:
+    - {name: metrics-enabled, value: "true"}
+    - {name: health-enabled, value: "false"}
+    - {name: http-management-scheme, value: http}
+    - {name: http-management-relative-path, value: /management/}
+    - {name: cache-stack, value: kubernetes}
+    - {name: telemetry-resource-attributes, value: "deployment.environment=test,k8s.namespace.name=kept"}
+    - {name: log-level, secret: {name: logging, key: level}}
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata: {name: two-values, namespace: identity}
+spec:
+  keycloakCRName: metrics
+  realm: {realm: metrics, enabled: true, displayName: "${NAME}", displayNameHtml: "${TITLE}"}
+  placeholders:
+    NAME: {secret: {name: realm-values, key: name}}
+    TITLE: {secret: {name: realm-values, key: title}}

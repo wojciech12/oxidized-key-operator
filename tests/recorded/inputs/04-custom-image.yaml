@@ -1,0 +1,20 @@
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata: {name: custom.image, namespace: identity}
+spec:
+  instances: 0
+  image: registry.example.com/keycloak:custom
+  ingress:
+    enabled: false
+  features:
+    enabled: [multi-site]
+  truststores:
+    a-corporate: {secret: {name: corporate-ca}}
+    c-legacy: {secret: {name: legacy-ca, optional: true}}
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata: {name: plain-realm, namespace: identity}
+spec:
+  keycloakCRName: custom.image
+  realm: {realm: Plain_Realm, enabled: true}

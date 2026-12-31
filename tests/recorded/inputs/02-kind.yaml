@@ -1,0 +1,33 @@
+# hack/kind/keycloak.yaml and hack/kind/realm.yaml.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata: {name: example, namespace: identity}
+spec:
+  instances: 1
+  db:
+    vendor: postgres
+    host: postgres
+    database: keycloak
+    usernameSecret: {name: keycloak-db, key: username}
+    passwordSecret: {name: keycloak-db, key: password}
+  http: {tlsSecret: keycloak-tls}
+  hostname: {hostname: keycloak.example.test}
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata: {name: demo-realm, namespace: identity}
+spec:
+  keycloakCRName: example
+  realm:
+    realm: demo
+    enabled: true
+    users:
+      - username: ada
+        enabled: true
+        email: ada@example.test
+        emailVerified: true
+        firstName: Ada
+        lastName: Lovelace
+        credentials: [{type: password, value: "${DEMO_PASSWORD}"}]
+  placeholders:
+    DEMO_PASSWORD: {secret: {name: demo-user, key: password}}

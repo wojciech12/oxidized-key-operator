@@ -1,0 +1,337 @@
+# Built by the official keycloak-operator 26.8.4. Written by ../record/record.sh.
+---
+apiVersion: "v1"
+kind: "Secret"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+  name: "custom-image-initial-admin"
+  namespace: "identity"
+data:
+  username: "dGVtcC1hZG1pbg=="
+  password: "NDAzZWU1Y2Y2OTBhNGY2ZDgzY2FhZjEwOTEwMmU4YzU="
+type: "kubernetes.io/basic-auth"
+---
+apiVersion: "apps/v1"
+kind: "StatefulSet"
+metadata:
+  annotations:
+    operator.keycloak.org/migrating: "false"
+    operator.keycloak.org/watching-secrets: "true"
+    operator.keycloak.org/update-hash: "8ecfe495de27bbb185faebe4098e05e5befa5d57c925f7b12128b1215f331084"
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+  name: "custom.image"
+  namespace: "identity"
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: "keycloak"
+      app.kubernetes.io/managed-by: "keycloak-operator"
+      app.kubernetes.io/instance: "custom.image"
+  serviceName: "custom.image-discovery"
+  template:
+    metadata:
+      annotations:
+        operator.keycloak.org/watched-secret-hash: "a706500109c1d406dd3bc398405a1270901947da605b437cffe37b08231e5589"
+      labels:
+        app: "keycloak"
+        app.kubernetes.io/managed-by: "keycloak-operator"
+        app.kubernetes.io/instance: "custom.image"
+        app.kubernetes.io/component: "server"
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - "-Djgroups.bind.address=$(POD_IP)"
+        - "--verbose"
+        - "start"
+        - "--optimized"
+        env:
+        - name: "KC_FEATURES"
+          value: "multi-site"
+        - name: "KC_BOOTSTRAP_ADMIN_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "custom-image-initial-admin"
+        - name: "KC_BOOTSTRAP_ADMIN_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "custom-image-initial-admin"
+        - name: "KC_HEALTH_ENABLED"
+          value: "true"
+        - name: "KC_CACHE"
+          value: "ispn"
+        - name: "POD_IP"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "status.podIP"
+        - name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "spec.nodeName"
+        - name: "KC_CACHE_EMBEDDED_NODE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "metadata.name"
+        - name: "KC_TELEMETRY_SERVICE_NAME"
+          value: "custom.image"
+        - name: "KC_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "k8s.namespace.name=identity"
+        image: "registry.example.com/keycloak:custom"
+        imagePullPolicy: "Always"
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: "/health/live"
+            port: 9000
+            scheme: "HTTP"
+          periodSeconds: 10
+        name: "keycloak"
+        ports:
+        - containerPort: 8443
+          name: "https"
+          protocol: "TCP"
+        - containerPort: 8080
+          name: "http"
+          protocol: "TCP"
+        - containerPort: 9000
+          name: "management"
+          protocol: "TCP"
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: "/health/ready"
+            port: 9000
+            scheme: "HTTP"
+          periodSeconds: 10
+        resources:
+          limits:
+            memory: "2Gi"
+          requests:
+            memory: "1700Mi"
+        startupProbe:
+          failureThreshold: 600
+          httpGet:
+            path: "/health/started"
+            port: 9000
+            scheme: "HTTP"
+          periodSeconds: 1
+        volumeMounts:
+        - mountPath: "/opt/keycloak/conf/truststores/secret-legacy-ca"
+          name: "truststore-secret-legacy-ca"
+        - mountPath: "/opt/keycloak/conf/truststores/secret-corporate-ca"
+          name: "truststore-secret-corporate-ca"
+      dnsPolicy: "ClusterFirst"
+      restartPolicy: "Always"
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app: "keycloak"
+            app.kubernetes.io/managed-by: "keycloak-operator"
+            app.kubernetes.io/instance: "custom.image"
+            app.kubernetes.io/component: "server"
+        maxSkew: 1
+        topologyKey: "topology.kubernetes.io/zone"
+        whenUnsatisfiable: "ScheduleAnyway"
+      - labelSelector:
+          matchLabels:
+            app: "keycloak"
+            app.kubernetes.io/managed-by: "keycloak-operator"
+            app.kubernetes.io/instance: "custom.image"
+            app.kubernetes.io/component: "server"
+        maxSkew: 1
+        topologyKey: "kubernetes.io/hostname"
+        whenUnsatisfiable: "ScheduleAnyway"
+      volumes:
+      - name: "truststore-secret-legacy-ca"
+        secret:
+          optional: true
+          secretName: "legacy-ca"
+      - name: "truststore-secret-corporate-ca"
+        secret:
+          secretName: "corporate-ca"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+  name: "custom.image-service"
+  namespace: "identity"
+spec:
+  ports:
+  - name: "http"
+    port: 8080
+    protocol: "TCP"
+    targetPort: 8080
+  - name: "management"
+    port: 9000
+    protocol: "TCP"
+  selector:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+  name: "custom.image-discovery"
+  namespace: "identity"
+spec:
+  clusterIP: "None"
+  ports:
+  - name: "tcp"
+    port: 7800
+    protocol: "TCP"
+  publishNotReadyAddresses: true
+  selector:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+---
+apiVersion: "networking.k8s.io/v1"
+kind: "NetworkPolicy"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "custom.image"
+  name: "custom.image-network-policy"
+  namespace: "identity"
+spec:
+  ingress:
+  - ports:
+    - port: 8080
+      protocol: "TCP"
+  - ports:
+    - port: 9000
+      protocol: "TCP"
+  podSelector:
+    matchLabels:
+      app: "keycloak"
+      app.kubernetes.io/managed-by: "keycloak-operator"
+      app.kubernetes.io/instance: "custom.image"
+  policyTypes:
+  - "Ingress"
+---
+apiVersion: "batch/v1"
+kind: "Job"
+metadata:
+  labels:
+    app: "keycloak"
+    app.kubernetes.io/managed-by: "keycloak-operator"
+    app.kubernetes.io/instance: "plain-realm"
+  name: "plain-realm"
+  namespace: "identity"
+spec:
+  template:
+    metadata:
+      annotations:
+        operator.keycloak.org/watched-secret-hash: "a706500109c1d406dd3bc398405a1270901947da605b437cffe37b08231e5589"
+      labels:
+        app: "keycloak-realm-import"
+        app.kubernetes.io/managed-by: "keycloak-operator"
+        app.kubernetes.io/instance: "custom.image"
+        app.kubernetes.io/component: "server"
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - "--verbose"
+        - "import"
+        - "--file=/mnt/realm-import/Plain_Realm-realm.json"
+        - "--override=false"
+        command:
+        - "/opt/keycloak/bin/kc.sh"
+        env:
+        - name: "KC_FEATURES"
+          value: "multi-site"
+        - name: "KC_BOOTSTRAP_ADMIN_USERNAME"
+          valueFrom:
+            secretKeyRef:
+              key: "username"
+              name: "custom-image-initial-admin"
+        - name: "KC_BOOTSTRAP_ADMIN_PASSWORD"
+          valueFrom:
+            secretKeyRef:
+              key: "password"
+              name: "custom-image-initial-admin"
+        - name: "POD_IP"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "status.podIP"
+        - name: "KC_SPI_CACHE_EMBEDDED_DEFAULT_MACHINE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "spec.nodeName"
+        - name: "KC_CACHE_EMBEDDED_NODE_NAME"
+          valueFrom:
+            fieldRef:
+              apiVersion: "v1"
+              fieldPath: "metadata.name"
+        - name: "KC_TELEMETRY_SERVICE_NAME"
+          value: "custom.image"
+        - name: "KC_TELEMETRY_RESOURCE_ATTRIBUTES"
+          value: "k8s.namespace.name=identity"
+        - name: "KC_CACHE"
+          value: "local"
+        image: "registry.example.com/keycloak:custom"
+        imagePullPolicy: "Always"
+        name: "keycloak"
+        ports:
+        - containerPort: 8443
+          name: "https"
+          protocol: "TCP"
+        - containerPort: 8080
+          name: "http"
+          protocol: "TCP"
+        - containerPort: 9000
+          name: "management"
+          protocol: "TCP"
+        resources:
+          limits:
+            memory: "2Gi"
+          requests:
+            memory: "1700Mi"
+        volumeMounts:
+        - mountPath: "/opt/keycloak/conf/truststores/secret-legacy-ca"
+          name: "truststore-secret-legacy-ca"
+        - mountPath: "/opt/keycloak/conf/truststores/secret-corporate-ca"
+          name: "truststore-secret-corporate-ca"
+        - mountPath: "/mnt/realm-import/"
+          name: "custom-image-plain-realm-realm-volume"
+          readOnly: true
+      dnsPolicy: "ClusterFirst"
+      restartPolicy: "Never"
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: "truststore-secret-legacy-ca"
+        secret:
+          optional: true
+          secretName: "legacy-ca"
+      - name: "truststore-secret-corporate-ca"
+        secret:
+          secretName: "corporate-ca"
+      - name: "custom-image-plain-realm-realm-volume"
+        secret:
+          secretName: "custom-image-plain-realm-realm"

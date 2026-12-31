@@ -1,0 +1,12 @@
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata: {name: legacy, namespace: identity}
+spec:
+  startOptimized: true
+  http:
+    tlsSecret: server-tls
+  hostname:
+    hostname: https://sso.example.com:8443/auth
+  additionalOptions:
+    - {name: legacy-observability-interface, value: "true"}
+    - {name: http-relative-path, value: /auth}
