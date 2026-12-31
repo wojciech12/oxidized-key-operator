@@ -160,7 +160,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 - The import Job (`batch/v1`, running `kc.sh import`) is created once. The operator never patches it, because its template is immutable. Editing a realm resource does not import it again, as upstream documents. Cost: the realm schema is not checked against upstream's 153 named realm properties, so a typo in a realm key is accepted.
 - Status conditions `Started`, `Done` and `HasErrors`.
 
-**Rust concepts you will learn:** `serde_json::Value` for arbitrary JSON, `enum`s as state machines, `tokio::try_join!` for two controllers.
+**Rust concepts you will learn:** `serde_json::Value` for arbitrary JSON, `enum`s as state machines, `tokio::join!` for two controllers.
 
 **Verify and understand:** import a realm in `kind` and sign in to it in the browser. A second reconcile patches nothing in the Job.
 
@@ -169,7 +169,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 **What changes**
 - Record the official operator's output once: the resources it creates, about twelve per CR, for the example CRs, without the `resources` in their `podTemplate`, and a few variants that use only the thirteen fields. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
 - Render the same inputs with our builders and compare the Services, StatefulSet, Ingress, NetworkPolicy, admin Secret and import Job, with a structural diff (`similar` crate). The NetworkPolicy must be in this list, or the test would pass without it.
-- Five fields are ignored, and only these five: the random admin password, the two annotations that hash text made by Java, the StatefulSet's `podManagementPolicy` and our `cache-hash` annotation. No recorded input sets `resources` or `imagePullSecrets` in `podTemplate`, which we keep and upstream replaces.
+- Five fields are ignored, and only these five: the random admin password, the two annotations that hash text made by Java, the StatefulSet's `podManagementPolicy` and our `cache-hash` annotation. No recorded input sets `resources` or `imagePullSecrets` in `podTemplate`, which we keep and upstream replaces, or `affinity`, `tolerations` or `priorityClassName`, which our import Job keeps and upstream's clears.
 
 **Rust concepts you will learn:** file reading, structural diffs.
 

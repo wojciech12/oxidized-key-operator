@@ -1,5 +1,6 @@
 # The operator under its own ServiceAccount, with a Role in this one namespace, for the Keycloak in
-# `keycloak.yaml`. A Keycloak of another name, or one that reads other objects, needs its names here.
+# `keycloak.yaml` and the realm import in `realm.yaml`. Another name of either, or a Keycloak that
+# reads other objects, needs its names here.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: oxidized-key-operator}
@@ -9,10 +10,10 @@ kind: Role
 metadata: {name: oxidized-key-operator}
 rules:
   - apiGroups: [k8s.keycloak.org]
-    resources: [keycloaks]
+    resources: [keycloaks, keycloakrealmimports]
     verbs: [get, list, watch]
   - apiGroups: [k8s.keycloak.org]
-    resources: [keycloaks/status]
+    resources: [keycloaks/status, keycloakrealmimports/status]
     verbs: [patch]
   # No `list` or `watch`: the operator reads only what is named here.
   - apiGroups: [""]
@@ -47,6 +48,18 @@ rules:
     resources: [ingresses]
     resourceNames: [example-ingress]
     verbs: [get, patch, delete]
+  # The realm file of an import, and its Job, which is never patched.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [example-demo-realm]
+    verbs: [patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create]
+  - apiGroups: [batch]
+    resources: [jobs]
+    resourceNames: [demo-realm]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

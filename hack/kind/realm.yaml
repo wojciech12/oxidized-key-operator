@@ -1,0 +1,19 @@
+# A realm with one user, whose password stays in the `demo-user` Secret.
+apiVersion: k8s.keycloak.org/v2beta1
+kind: KeycloakRealmImport
+metadata: {name: demo-realm}
+spec:
+  keycloakCRName: example
+  realm:
+    realm: demo
+    enabled: true
+    users:
+      - username: ada
+        enabled: true
+        email: ada@example.test
+        emailVerified: true
+        firstName: Ada
+        lastName: Lovelace
+        credentials: [{type: password, value: "${DEMO_PASSWORD}"}]
+  placeholders:
+    DEMO_PASSWORD: {secret: {name: demo-user, key: password}}
