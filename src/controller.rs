@@ -10,11 +10,12 @@ use std::time::Duration;
 use futures::StreamExt;
 use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::api::apps::v1::StatefulSet;
-use k8s_openapi::api::core::v1::{ConfigMap, PodSpec, Secret};
+use k8s_openapi::api::core::v1::{ConfigMap, Pod, PodSpec, Secret};
 use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use kube::core::Selector;
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::watcher;
 use kube::{Client, Resource, ResourceExt};
@@ -148,7 +149,7 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
     }
 
     // The first build says what the pods read; the hashes of those objects go into the second.
-    let draft = build_statefulset(kc, &Hashes::default(), None)?;
+    let draft = build_statefulset(kc, &Hashes::default(), None, &[])?;
     let (secret_names, config_maps) = references(&draft.spec.template.spec.unwrap_or_default());
     let mut hashes = Hashes::default();
     for (name, optional) in secret_names {
@@ -168,7 +169,18 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
     }
     let sets = Api::<StatefulSet>::namespaced(client.clone(), &namespace);
     let current = sets.get_opt(&kc.name_any()).await?;
-    let set = build_statefulset(kc, &hashes, current.as_ref())?;
+    // Read after the StatefulSet: once that is gone, no new pod of it appears.
+    let labels: Selector = draft
+        .spec
+        .selector
+        .match_labels
+        .into_iter()
+        .flatten()
+        .collect();
+    let pods = Api::<Pod>::namespaced(client.clone(), &namespace)
+        .list(&ListParams::default().labels_from(&labels))
+        .await?;
+    let set = build_statefulset(kc, &hashes, current.as_ref(), &pods.items)?;
     Ok(apply(client, kc, set).await?)
 }
 
@@ -469,7 +481,7 @@ mod tests {
                   containers: [{envFrom: [{configMapRef: {name: extra, optional: true}}]}]
             ",
         );
-        let set = build_statefulset(&kc, &Hashes::default(), None).unwrap();
+        let set = build_statefulset(&kc, &Hashes::default(), None, &[]).unwrap();
         let (secrets, config_maps) = references(&set.spec.template.spec.unwrap());
 
         let expected = |names: &str| -> References { read(names) };

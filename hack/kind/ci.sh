@@ -46,6 +46,21 @@ pod_uids() { kubectl get pods -l "$SEL" -o jsonpath='{.items[*].metadata.uid}' |
 replaced() { [ -z "$(comm -12 <(echo "$old") <(pod_uids))" ]; }
 restarted() { [ "$(kubectl get pods -l "$SEL" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sort -n | tail -1)" -ge 1 ]; }
 ingress_gone() { ! kubectl get ingress example-ingress >/dev/null 2>&1; }
+# changes_without_mixing IMAGE: samples the pods until they all run IMAGE and are ready, and fails if
+# two images are ever there at once.
+changes_without_mixing() {
+  local images samples=0 end=$((SECONDS + 300))
+  while :; do
+    images=$(kubectl get pods -l "$SEL" -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}' | sort -u)
+    [ "$(wc -l <<<"$images" | tr -d ' ')" -le 1 ] || fail "two images ran together: $images"
+    samples=$((samples + 1))
+    # The status can still be the one from before the change, so the pods' image is checked first.
+    [ "$images" = "$1" ] && is_ready && break
+    ((SECONDS < end)) || fail "the image change did not finish"
+    sleep 0.5
+  done
+  echo "$samples samples, never two images"
+}
 pass() { kubectl annotate keycloak example "ci-pass=$1" --overwrite >/dev/null; sleep "$PASS"; }
 
 # Images: the operator, and two stand-ins with different names, so that changing the image is a
@@ -130,17 +145,15 @@ wait_for 300 is_ready
 
 echo "image change: old and new pods never run together"
 kubectl patch keycloak example --type merge -p '{"spec":{"image":"localhost/keycloak-stand-in:two"}}'
-samples=0
-end=$((SECONDS + 300))
-while :; do
-  images=$(kubectl get pods -l "$SEL" -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}' | sort -u)
-  [ "$(wc -l <<<"$images" | tr -d ' ')" -le 1 ] || fail "two images ran together: $images"
-  samples=$((samples + 1))
-  [ "$images" = localhost/keycloak-stand-in:two ] && is_ready && break
-  ((SECONDS < end)) || fail "the image change did not finish"
-  sleep 0.5
-done
-echo "$samples samples, never two images"
+changes_without_mixing localhost/keycloak-stand-in:two
+
+# Paused, so that no pass makes the StatefulSet again before the image has changed.
+echo "StatefulSet deleted, its pods kept: the next image change never mixes them"
+kubectl annotate keycloak example operator.keycloak.org/pause=true
+kubectl delete statefulset example --cascade=orphan
+kubectl patch keycloak example --type merge -p '{"spec":{"image":"localhost/keycloak-stand-in:one"}}'
+kubectl annotate keycloak example operator.keycloak.org/pause-
+changes_without_mixing localhost/keycloak-stand-in:one
 
 echo "other Ingress: kept, and a pass with no change rewrites nothing"
 # The operator's own Ingress is on by default. Turning it off removes that one, then someone else's

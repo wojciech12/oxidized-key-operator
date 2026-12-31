@@ -633,7 +633,7 @@ mod tests {
     fn serialized(kc: &Keycloak, hashes: &Hashes) -> String {
         let mut secret = build_admin_secret(kc);
         secret.data.as_mut().unwrap().remove("password");
-        let set = build_statefulset(kc, hashes, None).map_err(|error| error.to_string());
+        let set = build_statefulset(kc, hashes, None, &[]).map_err(|error| error.to_string());
         serde_json::to_string(&(
             secret,
             <[Service; 2]>::from(build_services(kc)),

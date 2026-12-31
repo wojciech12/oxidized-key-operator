@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{
     ConfigMap, ConfigMapVolumeSource, Container, ContainerPort, EnvVar, EnvVarSource,
-    HTTPGetAction, ObjectFieldSelector, PodTemplateSpec, Probe, ResourceRequirements, Secret,
-    SecretKeySelector, SecretVolumeSource, TopologySpreadConstraint, Volume, VolumeMount,
+    HTTPGetAction, ObjectFieldSelector, Pod, PodSpec, PodTemplateSpec, Probe, ResourceRequirements,
+    Secret, SecretKeySelector, SecretVolumeSource, TopologySpreadConstraint, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::ResourceExt;
 use sha2::{Digest, Sha256};
@@ -64,15 +64,30 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// `current` is the StatefulSet the cluster has. While its pods run another image or cache than the
-/// resource asks for, it is only scaled to zero; the new template comes once no pod is left.
+/// resource asks for, it is only scaled to zero; the new template comes once no pod is left. `pods`
+/// are all the pods of the resource, those of a StatefulSet that is gone included.
 pub fn build_statefulset(
     kc: &Keycloak,
     hashes: &Hashes,
     current: Option<&StatefulSet>,
+    pods: &[Pod],
 ) -> Result<StatefulSet, ConfigError> {
     let mut set = desired_statefulset(kc, hashes)?;
     if let Some(current) = current {
         update(&mut set, current);
+    }
+    // No StatefulSet counts a pod whose own one is gone, so a first start looks at the pods.
+    let starts = current.is_none_or(|current| current.spec.replicas == Some(0));
+    let new = &set.spec.template;
+    let new = setup(new.metadata.as_ref(), new.spec.as_ref());
+    if starts
+        && pods
+            .iter()
+            .any(|pod| setup(Some(&pod.metadata), pod.spec.as_ref()) != new)
+    {
+        set.spec.replicas = Some(0);
+        let annotations = set.metadata.annotations.get_or_insert_default();
+        annotations.insert(MIGRATING.into(), "true".into());
     }
     Ok(set)
 }
@@ -112,23 +127,27 @@ fn update(set: &mut StatefulSet, current: &StatefulSet) {
 /// Why every old pod must stop before a new one starts, if it must: two images or two cache setups
 /// must not run on one database and cluster.
 fn recreate_reason(current: &StatefulSet, desired: &StatefulSet) -> Option<String> {
-    let image = |set: &StatefulSet| {
-        let pod = set.spec.template.spec.as_ref()?;
-        pod.containers.first()?.image.clone()
+    let of = |set: &StatefulSet| {
+        let template = &set.spec.template;
+        setup(template.metadata.as_ref(), template.spec.as_ref())
     };
-    let cache = |set: &StatefulSet| {
-        let metadata = set.spec.template.metadata.as_ref()?;
-        metadata.annotations.as_ref()?.get(CACHE_HASH).cloned()
-    };
-    let (old, new) = (image(current), image(desired));
+    let ((old, old_cache), (new, new_cache)) = (of(current), of(desired));
     if old != new {
         let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
         Some(format!("Image changed {old} -> {new}"))
-    } else if cache(current) != cache(desired) {
+    } else if old_cache != new_cache {
         Some("Cache changed".into())
     } else {
         None
     }
+}
+
+/// What pods that run together must share: the image and the cache setup.
+fn setup(metadata: Option<&ObjectMeta>, pod: Option<&PodSpec>) -> (Option<String>, Option<String>) {
+    (
+        pod.and_then(|pod| pod.containers.first()?.image.clone()),
+        metadata.and_then(|m| m.annotations.as_ref()?.get(CACHE_HASH).cloned()),
+    )
 }
 
 /// Whether the StatefulSet is at zero and its controller has seen that and counts no pod, a
@@ -543,8 +562,6 @@ mod tests {
     use hegel::generators as gs;
     use k8s_openapi::ByteString;
 
-    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-
     use super::*;
     use crate::builders::tests::{keycloak, typed};
 
@@ -582,7 +599,7 @@ mod tests {
     ";
 
     fn built(kc: &Keycloak, current: Option<&StatefulSet>) -> StatefulSet {
-        build_statefulset(kc, &Hashes::default(), current).unwrap()
+        build_statefulset(kc, &Hashes::default(), current, &[]).unwrap()
     }
 
     // Intent: plan step 3, "Snapshot tests over typed expected output", with upstream's names,
@@ -615,7 +632,7 @@ mod tests {
                 "UPDATE",
                 "ac610756c9bc72c1dce1948e779882d4c5cff27fc383847fbc3b57d54fc0b77e",
             );
-        let built = build_statefulset(&keycloak(FULL), &hashes, None).unwrap();
+        let built = build_statefulset(&keycloak(FULL), &hashes, None, &[]).unwrap();
         assert_eq!(built, typed::<StatefulSet>(&full));
     }
 
@@ -708,7 +725,7 @@ mod tests {
 
     /// The StatefulSet the spec and the hashes give, built with no StatefulSet before it.
     fn built_with(kc: &Keycloak, hashes: &Hashes) -> StatefulSet {
-        build_statefulset(kc, hashes, None).unwrap()
+        build_statefulset(kc, hashes, None, &[]).unwrap()
     }
 
     /// An image, and the name, key and content of a cache file. Two of each, so that they meet often.
@@ -760,12 +777,24 @@ mod tests {
         }
     }
 
+    /// A pod made from the template of `set`.
+    fn pod_of(set: StatefulSet) -> Pod {
+        let template = set.spec.template;
+        Pod {
+            metadata: template.metadata.unwrap(),
+            spec: template.spec,
+            ..Default::default()
+        }
+    }
+
     // Intent: plan step 5, "The old and new pods never run together", in whatever order the
-    // operator, the StatefulSet controller and the person who edits the resource act, and the
-    // change arrives once the edits stop.
+    // operator, the StatefulSet controller, the pods and the person who edits the resource or deletes
+    // the StatefulSet act, and the change arrives once the edits and deletions stop.
     #[hegel::test(test_cases = 1000)]
     fn pods_of_two_images_or_caches_never_run_together(tc: TestCase) {
-        let build = |(instances, debug, (image, cache)): Wanted, current: Option<&StatefulSet>| {
+        let build = |(instances, debug, (image, cache)): Wanted,
+                     current: Option<&StatefulSet>,
+                     pods: &[Pod]| {
             let mut hashes = Hashes::default();
             let cache = cache.map_or(String::new(), |(name, key, content)| {
                 hashes.config_maps = BTreeMap::from([(format!("c{name}"), content.to_string())]);
@@ -776,24 +805,26 @@ mod tests {
                 false => "",
             };
             let spec = format!("{{instances: {instances}, image: 'i:{image}'{cache}{options}}}");
-            build_statefulset(&keycloak(&spec), &hashes, current).unwrap()
+            build_statefulset(&keycloak(&spec), &hashes, current, pods).unwrap()
         };
         let mut wanted = tc.draw(wanted_state());
         let mut applied = wanted;
-        let mut set = live(build(wanted, None), 1, 0, 0);
-        // What the controller last saw, with what its template gives, and the running pods.
-        let mut seen = (set.clone(), applied);
+        let mut set = Some(live(build(wanted, None, &[]), 1, 0, 0));
+        // What the controller last saw, with what its template gives.
+        let mut seen = None;
+        // The pods the StatefulSet has or can adopt, and those being deleted with a StatefulSet.
         let mut pods: Vec<(bool, Setup)> = Vec::new();
+        let mut stopping: Vec<(bool, Setup)> = Vec::new();
         let edits = tc.draw(gs::integers::<usize>().min_value(0).max_value(60));
-        // After the edits, the operator, the status and the pods take turns until all is done.
-        for step in 0..edits + 3 * 16 {
-            // One edit to three turns of each of the others, so that pods get to run between edits.
+        // After the edits, the others take turns until all is done.
+        for step in 0..edits + 4 * 16 {
+            // Edits and deletions are rare, so that pods get to run between them.
             let action = match step.checked_sub(edits) {
-                None => match tc.draw(gs::integers::<u8>().min_value(0).max_value(9)) {
-                    0 => 0,
-                    random => (random - 1) % 3 + 1,
+                None => match tc.draw(gs::integers::<u8>().min_value(0).max_value(13)) {
+                    random @ (0 | 1) => random,
+                    random => (random - 2) % 4 + 2,
                 },
-                Some(turn) => (turn % 3) as u8 + 1,
+                Some(turn) => (turn % 4) as u8 + 2,
             };
             match action {
                 // One part at a time, so that a change of the cache alone is common.
@@ -806,45 +837,111 @@ mod tests {
                         _ => wanted.2.1 = next.2.1,
                     }
                 }
+                // The StatefulSet is deleted, as with its Keycloak. Its pods stop one by one, or live
+                // on for the next one to adopt. The controller makes no pod for it any more.
                 1 => {
-                    let next = build(wanted, Some(&set));
-                    if next.spec.template != set.spec.template {
+                    if set.take().is_some() {
+                        seen = None;
+                        if tc.draw(gs::booleans()) {
+                            stopping.append(&mut pods);
+                        }
+                    }
+                }
+                // The operator, which lists every pod, those being deleted included.
+                2 => {
+                    let listed: Vec<Pod> = pods
+                        .iter()
+                        .chain(&stopping)
+                        .map(|&(debug, setup)| pod_of(build((1, debug, setup), None, &[])))
+                        .collect();
+                    let next = build(wanted, set.as_ref(), &listed);
+                    let template = set.as_ref().map(|set| &set.spec.template);
+                    if template != Some(&next.spec.template) {
                         applied = wanted;
                     }
-                    let generation = set.metadata.generation.unwrap();
-                    let status = set.status.take();
-                    let changed = i64::from(next.spec != set.spec);
-                    set = StatefulSet { status, ..next };
-                    set.metadata.generation = Some(generation + changed);
+                    let (generation, status) = match &set {
+                        Some(set) => {
+                            let changed = i64::from(next.spec != set.spec);
+                            let generation = set.metadata.generation.unwrap() + changed;
+                            (generation, set.status.clone())
+                        }
+                        None => (1, None),
+                    };
+                    let mut next = StatefulSet { status, ..next };
+                    next.metadata.generation = Some(generation);
+                    set = Some(next);
                 }
-                2 => {
-                    seen = (set.clone(), applied);
-                    set = live(
-                        set.clone(),
-                        set.metadata.generation.unwrap(),
-                        set.metadata.generation.unwrap(),
-                        pods.len() as i32,
-                    );
+                // The controller sees the StatefulSet and counts its pods.
+                3 => {
+                    if let Some(found) = &mut set {
+                        seen = Some((found.clone(), applied));
+                        let generation = found.metadata.generation.unwrap();
+                        *found = live(found.clone(), generation, generation, pods.len() as i32);
+                    }
                 }
+                // The controller makes or removes one pod.
+                4 => {
+                    if let Some((seen, template)) = &seen {
+                        let replicas = seen.spec.replicas.unwrap() as usize;
+                        let pod = (template.1, template.2);
+                        let old = pods.iter().position(|found| *found != pod);
+                        match (pods.len().cmp(&replicas), old) {
+                            (Ordering::Less, _) => pods.push(pod),
+                            (Ordering::Greater, _) => drop(pods.pop()),
+                            // A rolling update, one pod at a time.
+                            (Ordering::Equal, Some(old)) => drop(pods.remove(old)),
+                            (Ordering::Equal, None) => {}
+                        }
+                    }
+                }
+                // One pod that is being deleted is gone.
                 _ => {
-                    let replicas = seen.0.spec.replicas.unwrap() as usize;
-                    let pod = (seen.1.1, seen.1.2);
-                    let old = pods.iter().position(|found| *found != pod);
-                    match (pods.len().cmp(&replicas), old) {
-                        (Ordering::Less, _) => pods.push(pod),
-                        (Ordering::Greater, _) => drop(pods.pop()),
-                        // A rolling update, one pod at a time.
-                        (Ordering::Equal, Some(old)) => drop(pods.remove(old)),
-                        (Ordering::Equal, None) => {}
+                    if !stopping.is_empty() {
+                        let last = stopping.len() - 1;
+                        let gone = tc.draw(gs::integers::<usize>().min_value(0).max_value(last));
+                        stopping.remove(gone);
                     }
                 }
             }
             tc.note(&format!(
-                "wanted {wanted:?}, applied {applied:?}, pods {pods:?}"
+                "action {action}: wanted {wanted:?}, set {}, pods {pods:?}, stopping {stopping:?}",
+                set.is_some()
             ));
-            assert!(pods.iter().all(|pod| pod.1 == pods[0].1), "{pods:?}");
+            let mut setups = pods.iter().chain(&stopping).map(|pod| pod.1);
+            let first = setups.next();
+            assert!(
+                setups.all(|setup| Some(setup) == first),
+                "{pods:?} {stopping:?}"
+            );
         }
         assert_eq!(pods, vec![(wanted.1, wanted.2); wanted.0]);
+        assert_eq!(stopping, []);
+    }
+
+    // Intent: plan step 5, "The old and new pods never run together", also when the StatefulSet of the
+    // old pods is gone; pods like the new ones are kept.
+    #[test]
+    fn no_pod_starts_beside_one_of_a_statefulset_that_is_gone() {
+        let kc = keycloak("{instances: 2, image: 'i:2'}");
+        let pod = |spec: &str| pod_of(built(&keycloak(spec), None));
+        let old = pod("{image: 'i:1'}");
+        let cached = pod("{image: 'i:2', cache: {configMapFile: {name: c, key: k}}}");
+        let same = pod("{image: 'i:2'}");
+        let mut held = built(&kc, None);
+        held.spec.replicas = Some(0);
+        let held = live(held, 1, 1, 0);
+        let cases = [
+            (None, vec![], 2),
+            (None, vec![same.clone()], 2),
+            (None, vec![same, old.clone()], 0),
+            (None, vec![cached], 0),
+            (Some(&held), vec![old], 0),
+            (Some(&held), vec![], 2),
+        ];
+        for (at, (current, pods, replicas)) in cases.into_iter().enumerate() {
+            let next = build_statefulset(&kc, &Hashes::default(), current, &pods).unwrap();
+            assert_eq!(next.spec.replicas, Some(replicas), "case {at}");
+        }
     }
 
     // Intent: plan section 3, upstream's `startOptimized`; unset, a custom image is taken to be
@@ -876,7 +973,7 @@ mod tests {
             ..Default::default()
         };
 
-        let next = build_statefulset(&kc, &rotated, Some(&running)).unwrap();
+        let next = build_statefulset(&kc, &rotated, Some(&running), &[]).unwrap();
         assert_eq!(next.spec.replicas, Some(2));
         assert_ne!(next.spec.template, running.spec.template);
         assert_eq!(marks(&next), [Some("false"), None, None]);
@@ -937,7 +1034,7 @@ mod tests {
         ];
         for (options, expected) in cases {
             let kc = keycloak(&format!("{{additionalOptions: {options}}}"));
-            let set = build_statefulset(&kc, &Hashes::default(), None).unwrap();
+            let set = build_statefulset(&kc, &Hashes::default(), None, &[]).unwrap();
             let pod = set.spec.template.spec.unwrap();
             let get = pod.containers[0]
                 .readiness_probe
@@ -959,7 +1056,7 @@ mod tests {
     #[test]
     fn what_cannot_be_built_is_an_error() {
         let error = |spec: &str| {
-            build_statefulset(&keycloak(spec), &Hashes::default(), None)
+            build_statefulset(&keycloak(spec), &Hashes::default(), None, &[])
                 .unwrap_err()
                 .to_string()
         };
