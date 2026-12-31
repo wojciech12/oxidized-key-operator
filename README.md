@@ -24,3 +24,7 @@ At each Keycloak release, run the `Upstream check` workflow with the new tag. It
 ## Test cluster
 
 To run it on a kind cluster, see [the test cluster](hack/kind/README.md).
+
+## Licence
+
+[Apache 2.0](LICENSE).

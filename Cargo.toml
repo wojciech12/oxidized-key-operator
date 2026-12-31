@@ -2,6 +2,7 @@
 name = "oxidized-key-operator"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [dependencies]
 # `derive` includes the schema support behind `Keycloak::crd`. TLS is rustls with ring.
