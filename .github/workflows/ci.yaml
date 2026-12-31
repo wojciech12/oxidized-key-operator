@@ -19,6 +19,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo nextest run --locked
+      # The CRDs people install are the ones the code declares.
+      - run: cargo run --locked --quiet --bin crdgen | diff deploy/crds.yaml -
 
   # The operator on a kind cluster, under its own Role, with a stand-in Keycloak image. See hack/kind/ci.sh.
   kind:

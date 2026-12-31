@@ -1,0 +1,37 @@
+name: Upstream check
+
+# By hand, at each Keycloak release. It has no schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The new Keycloak release tag
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  upstream-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # One open `upstream-drift` issue at a time, rewritten by a later run.
+      - env:
+          RELEASE: ${{ inputs.release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hack/upstream-watch/check.sh "$RELEASE" > "$RUNNER_TEMP/report.md"
+          if [ ! -s "$RUNNER_TEMP/report.md" ]; then
+            echo "operator/ is unchanged"
+            exit 0
+          fi
+          gh label create upstream-drift --force
+          number=$(gh issue list --label upstream-drift --state open --json number --jq '.[0].number // empty')
+          title="Upstream changed operator/ in Keycloak $RELEASE"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --title "$title" --body-file "$RUNNER_TEMP/report.md"
+          else
+            gh issue create --label upstream-drift --title "$title" --body-file "$RUNNER_TEMP/report.md"
+          fi
