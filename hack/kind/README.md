@@ -19,6 +19,16 @@ kubectl create secret tls keycloak-tls --key target/tls.key --cert target/tls.cr
 kubectl apply -f hack/kind/postgres.yaml -f hack/kind/operator.yaml -f hack/kind/keycloak.yaml
 
 kubectl wait keycloak/example --for=condition=Ready --timeout=15m
+
+kubectl create secret generic demo-user --from-literal=password="$(openssl rand -hex 16)"
+kubectl apply -f hack/kind/realm.yaml
+kubectl wait keycloakrealmimport/demo-realm --for=condition=Done --timeout=10m
+```
+
+To sign in to the imported realm, point `keycloak.example.test` at `127.0.0.1` in `/etc/hosts`, forward the port and open <https://keycloak.example.test:8443/realms/demo/account>. The user is `ada`, and the password is in the `demo-user` Secret. The test certificate is self-signed, so the browser warns.
+
+```sh
+kubectl port-forward service/example-service 8443
 ```
 
 The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which Kubernetes does not let anyone change. A StatefulSet made by an earlier build of the operator must be deleted once, with `kubectl delete statefulset example --cascade=foreground`, which keeps the StatefulSet until its pods are gone, so that no new pod starts beside an old one; until then the `Keycloak` reports the refused update. Then the operator creates it and its pods again. Apply the CRD again too, for `startOptimized`.

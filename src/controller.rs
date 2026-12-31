@@ -1,5 +1,7 @@
 //! The live loop: writes the objects of each `Keycloak` in one namespace and reports how they are.
 
+mod realm_import;
+
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -58,6 +60,10 @@ struct Context {
 
 /// Runs until the process is told to stop.
 pub async fn run(client: Client) {
+    tokio::join!(run_keycloaks(client.clone()), realm_import::run(client));
+}
+
+async fn run_keycloaks(client: Client) {
     let keycloaks = Api::<Keycloak>::namespaced(client.clone(), client.default_namespace());
     Controller::new(keycloaks, watcher::Config::default())
         .shutdown_on_signal()
@@ -166,19 +172,25 @@ async fn apply_children(kc: &Keycloak, client: &Client) -> Result<StatefulSet, E
     Ok(apply(client, kc, set).await?)
 }
 
-/// With an owner reference, deleting the `Keycloak` removes the object.
-fn owned<K: Resource>(kc: &Keycloak, mut child: K) -> K {
-    child.meta_mut().owner_references = kc.controller_owner_ref(&()).map(|owner| vec![owner]);
+/// With an owner reference, deleting the parent removes the object.
+fn owned<P, K>(parent: &P, mut child: K) -> K
+where
+    P: Resource<DynamicType = ()>,
+    K: Resource,
+{
+    child.meta_mut().owner_references = parent.controller_owner_ref(&()).map(|owner| vec![owner]);
     child
 }
 
-async fn apply<K>(client: &Client, kc: &Keycloak, child: K) -> Result<K, kube::Error>
+async fn apply<P, K>(client: &Client, parent: &P, child: K) -> Result<K, kube::Error>
 where
+    P: Resource<DynamicType = ()>,
     K: Resource<Scope = NamespaceResourceScope, DynamicType = ()>,
     K: Clone + Debug + Serialize + DeserializeOwned,
 {
-    let api = Api::<K>::namespaced(client.clone(), &kc.namespace().unwrap_or_default());
-    let child = owned(kc, child);
+    let namespace = parent.meta().namespace.clone().unwrap_or_default();
+    let api = Api::<K>::namespaced(client.clone(), &namespace);
+    let child = owned(parent, child);
     let params = PatchParams::apply(FIELD_MANAGER).force();
     api.patch(&child.name_any(), &params, &Patch::Apply(&child))
         .await
@@ -248,25 +260,41 @@ fn references(pod: &PodSpec) -> (References, References) {
     (secrets, config_maps)
 }
 
+fn found<'a>(conditions: &'a [Condition], kind: &str) -> Option<&'a Condition> {
+    conditions.iter().find(|c| c.r#type == kind)
+}
+
+/// `lastTransitionTime` stays until the condition changes from the one in `before`.
+fn condition(
+    before: &[Condition],
+    kind: &str,
+    status: ConditionStatus,
+    message: String,
+    now: &Time,
+) -> Condition {
+    let since = found(before, kind)
+        .filter(|c| c.status == status && c.message == message)
+        .and_then(|c| c.last_transition_time.clone());
+    Condition {
+        r#type: kind.into(),
+        status,
+        message,
+        last_transition_time: since
+            .or_else(|| (status != ConditionStatus::Unknown).then(|| now.clone())),
+    }
+}
+
 /// The status after a pass, as upstream's `KeycloakStatusAggregator` decides it.
 fn status(kc: &Keycloak, applied: Result<&StatefulSet, &Error>, now: Time) -> KeycloakStatus {
     use ConditionStatus::{False, True, Unknown};
 
-    let old = |kind: &str| {
-        let conditions = kc.status.iter().flat_map(|status| &status.conditions);
-        conditions.into_iter().find(|c| c.r#type == kind)
-    };
-    // `lastTransitionTime` stays until the condition changes.
-    let condition = |kind: &str, status, message: String| {
-        let since = old(kind)
-            .filter(|c| c.status == status && c.message == message)
-            .and_then(|c| c.last_transition_time.clone());
-        Condition {
-            r#type: kind.into(),
-            status,
-            message,
-            last_transition_time: since.or_else(|| (status != Unknown).then(|| now.clone())),
-        }
+    let before = kc
+        .status
+        .as_ref()
+        .map(|status| status.conditions.as_slice());
+    let old = |kind: &str| found(before.unwrap_or_default(), kind);
+    let condition = |kind: &str, status, message| {
+        condition(before.unwrap_or_default(), kind, status, message, &now)
     };
     // A failed pass learns nothing about an update, so what was last seen stays.
     let kept = |kind: &str| {
