@@ -660,6 +660,10 @@ mod tests {
             assert_eq!(down.spec.replicas, Some(0));
             assert_eq!(down.spec.template, running.spec.template);
             assert_eq!(marks(&down), [Some("true"), Some("true"), Some(reason)]);
+            // The hash of the last update stays with the StatefulSet until the update ends.
+            let hash =
+                |set: &StatefulSet| set.metadata.annotations.as_ref().unwrap()[UPDATE_HASH].clone();
+            assert_eq!(hash(&down), hash(&running));
 
             // The scaling not yet seen, then seen with a pod still terminating.
             for (seen, pods) in [(1, 0), (2, 1)] {
@@ -674,6 +678,38 @@ mod tests {
         }
     }
 
+    // Intent: plan step 5, "a cache change takes the same path, an edit of the cache file's content
+    // included": the name, key and content of the cache file each give a reason.
+    #[test]
+    fn each_part_of_the_cache_file_is_a_reason() {
+        let spec = |name: &str, key: &str| {
+            keycloak(&format!(
+                "{{instances: 1, image: 'i:1', cache: {{configMapFile: {{name: {name}, key: {key}}}}}}}"
+            ))
+        };
+        let hashes = |content: &str| Hashes {
+            config_maps: BTreeMap::from([("cache".into(), content.into())]),
+            ..Default::default()
+        };
+        let running = built_with(&spec("cache", "a.xml"), &hashes("one"));
+        let cases = [
+            (spec("cache", "a.xml"), hashes("one"), None),
+            (spec("cache", "a.xml"), hashes("two"), Some("Cache changed")),
+            (spec("other", "a.xml"), hashes("one"), Some("Cache changed")),
+            (spec("cache", "b.xml"), hashes("one"), Some("Cache changed")),
+        ];
+        for (new, new_hashes, reason) in cases {
+            let desired = built_with(&new, &new_hashes);
+            let reason = reason.map(String::from);
+            assert_eq!(recreate_reason(&running, &desired), reason, "{new:?}");
+        }
+    }
+
+    /// The StatefulSet the spec and the hashes give, built with no StatefulSet before it.
+    fn built_with(kc: &Keycloak, hashes: &Hashes) -> StatefulSet {
+        build_statefulset(kc, hashes, None).unwrap()
+    }
+
     /// An image, and the name, key and content of a cache file. Two of each, so that they meet often.
     type Setup = (u8, Option<(u8, u8, u8)>);
 
@@ -686,6 +722,41 @@ mod tests {
         let setup = (bit(), (bit() == 1).then(|| (bit(), bit(), bit())));
         let instances = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
         (instances, bit() == 1, setup)
+    }
+
+    // Intent: upstream's telemetry variables, which name the namespace once and keep what the resource
+    // sets, and a value read from a Secret is not rewritten.
+    #[test]
+    fn telemetry_names_the_namespace_once_and_keeps_what_is_set() {
+        let cases = [
+            (
+                "{env: [{name: KC_TRACING_RESOURCE_ATTRIBUTES, value: team=identity}]}",
+                "KC_TRACING_RESOURCE_ATTRIBUTES",
+                Some("team=identity,k8s.namespace.name=sso"),
+            ),
+            (
+                "{env: [{name: KC_TELEMETRY_RESOURCE_ATTRIBUTES, \
+                  value: 'k8s.namespace.name=other,team=identity'}]}",
+                "KC_TELEMETRY_RESOURCE_ATTRIBUTES",
+                Some("k8s.namespace.name=other,team=identity"),
+            ),
+            (
+                "{env: [{name: KC_TELEMETRY_RESOURCE_ATTRIBUTES, \
+                  secret: {name: telemetry, key: attributes}}]}",
+                "KC_TELEMETRY_RESOURCE_ATTRIBUTES",
+                None,
+            ),
+        ];
+        for (spec, name, value) in cases {
+            let set = built(&keycloak(spec), None);
+            let env = set.spec.template.spec.unwrap().containers[0]
+                .env
+                .clone()
+                .unwrap();
+            let found: Vec<&EnvVar> = env.iter().filter(|v| v.name == name).collect();
+            assert_eq!(found.len(), 1, "{spec}");
+            assert_eq!(found[0].value.as_deref(), value, "{spec}");
+        }
     }
 
     // Intent: plan step 5, "The old and new pods never run together", in whatever order the
@@ -851,6 +922,11 @@ mod tests {
             (
                 "[{name: http-management-scheme, value: http}]",
                 "HTTP 9000 /health/ready",
+            ),
+            // A value is read whatever its case, as upstream reads it.
+            (
+                "[{name: legacy-observability-interface, value: 'TRUE'}]",
+                "HTTP 8080 /health/ready",
             ),
             (
                 "[{name: http-relative-path, value: /a}, \

@@ -429,6 +429,24 @@ mod tests {
         );
     }
 
+    // Intent: plan step 4, the Ingress host is the host of a `hostname` written as a URL, with its
+    // port and path taken off.
+    #[test]
+    fn host_of_keeps_the_host_alone() {
+        let cases = [
+            (
+                "https://user@keycloak.example.test:8443/auth",
+                "keycloak.example.test",
+            ),
+            ("https://[2001:db8::1]:8443/auth", "[2001:db8::1]"),
+            ("http://[::1]", "[::1]"),
+            ("keycloak.example.test:8443", "keycloak.example.test:8443"),
+        ];
+        for (hostname, host) in cases {
+            assert_eq!(host_of(hostname), host, "{hostname}");
+        }
+    }
+
     // Intent: plan step 3, "The NetworkPolicy is on by default ... restricts the JGroups ports",
     // and the snapshot "including the NetworkPolicy".
     #[test]
@@ -445,12 +463,21 @@ mod tests {
         let off = |name: &str, value: &str| {
             format!("{{additionalOptions: [{{name: {name}, value: '{value}'}}]}}")
         };
-        let cases: [(String, Vec<&str>); 6] = [
+        let cases: [(String, Vec<&str>); 8] = [
             ("{}".into(), vec![http, &jgroups, management]),
             (TLS.into(), vec![https, &jgroups, management]),
             (
                 "{features: {enabled: [multi-site]}}".into(),
                 vec![http, management],
+            ),
+            (
+                "{features: {enabled: [clusterless]}}".into(),
+                vec![http, management],
+            ),
+            // A blank TLS Secret name is no TLS Secret.
+            (
+                "{http: {tlsSecret: ' '}}".into(),
+                vec![http, &jgroups, management],
             ),
             (off("health-enabled", "false"), vec![http, &jgroups]),
             (

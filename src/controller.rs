@@ -479,4 +479,119 @@ mod tests {
         );
         assert_eq!(config_maps, expected("{bundle: false, extra: true}"));
     }
+
+    // Intent: plan step 4, "`Ready` ... reports ready with no error and no rolling update", which
+    // waits for every pod; `RollingUpdate` as upstream's aggregator sets it; and the pass after
+    // which the status is checked again.
+    #[test]
+    fn ready_and_rolling_follow_the_pods() {
+        let at = Time(Timestamp::from_second(100).unwrap());
+        // The instances asked for, the StatefulSet's status; then Ready and its message, RollingUpdate
+        // and its message, and the next pass in seconds.
+        let cases = [
+            (
+                2,
+                "{observedGeneration: 1, replicas: 2, readyReplicas: 2, currentRevision: a, updateRevision: a}",
+                ("True", "", "False", "", 60),
+            ),
+            (
+                2,
+                "{observedGeneration: 1, replicas: 2, readyReplicas: 1, currentRevision: a, updateRevision: a}",
+                ("False", "Waiting for more replicas", "False", "", 10),
+            ),
+            (
+                2,
+                "{observedGeneration: 1, replicas: 2, currentRevision: a, updateRevision: a}",
+                ("False", "Waiting for more replicas", "False", "", 10),
+            ),
+            (
+                1,
+                "{observedGeneration: 1, replicas: 1, currentRevision: a, updateRevision: a}",
+                ("False", "Waiting for more replicas", "False", "", 10),
+            ),
+            (
+                2,
+                "{observedGeneration: 1, replicas: 2, readyReplicas: 2, currentRevision: a, updateRevision: b}",
+                ("True", "", "True", "Rolling out deployment update", 10),
+            ),
+            (
+                2,
+                "{observedGeneration: 0, replicas: 2, readyReplicas: 2, currentRevision: a, updateRevision: a}",
+                ("False", "Waiting for deployment status", "False", "", 10),
+            ),
+        ];
+        for (instances, seen, (ready, ready_says, rolling, rolling_says, next)) in cases {
+            let kc = keycloak(&format!("{{instances: {instances}}}"));
+            let set: StatefulSet = read(&format!(
+                "{{metadata: {{generation: 1}}, spec: {{selector: {{}}, template: {{}}}}, status: {seen}}}"
+            ));
+            let status = status(&kc, Ok(&set), at.clone());
+            let [ready_condition, _, rolling_condition, _] = status.conditions.as_slice() else {
+                panic!("four conditions");
+            };
+            assert_eq!(
+                (
+                    format!("{:?}", ready_condition.status),
+                    ready_condition.message.as_str(),
+                    format!("{:?}", rolling_condition.status),
+                    rolling_condition.message.as_str(),
+                ),
+                (ready.into(), ready_says, rolling.into(), rolling_says),
+                "{seen}"
+            );
+            assert_eq!(next_pass(&status), Duration::from_secs(next), "{seen}");
+        }
+    }
+
+    // Intent: plan step 4, the Secrets and ConfigMaps a pod reads: each use, wherever it sits, makes
+    // the object needed unless every use is optional.
+    #[test]
+    fn every_use_of_a_secret_or_config_map_counts() {
+        let cases = [
+            (
+                "initContainers: [{env: [{name: A, valueFrom: {secretKeyRef: {name: init, key: k}}}]}]",
+                "{init: false}",
+                "{}",
+            ),
+            (
+                "initContainers: [{envFrom: [{configMapRef: {name: init-map, optional: true}}]}]",
+                "{}",
+                "{init-map: true}",
+            ),
+            (
+                "containers: [{envFrom: [{secretRef: {name: app-env}}]}]",
+                "{app-env: false}",
+                "{}",
+            ),
+            (
+                "containers: [{env: [{name: A, valueFrom: {configMapKeyRef: {name: settings, key: a}}}]}]",
+                "{}",
+                "{settings: false}",
+            ),
+            (
+                "containers: [{env: [{name: A, valueFrom: {configMapKeyRef: {name: settings, key: a, optional: true}}}]}]",
+                "{}",
+                "{settings: true}",
+            ),
+            (
+                "containers: [{env: [\
+                  {name: A, valueFrom: {secretKeyRef: {name: db, key: a, optional: true}}}, \
+                  {name: B, valueFrom: {secretKeyRef: {name: db, key: b}}}]}]",
+                "{db: false}",
+                "{}",
+            ),
+            (
+                "containers: [{env: [\
+                  {name: B, valueFrom: {secretKeyRef: {name: db, key: b}}}, \
+                  {name: A, valueFrom: {secretKeyRef: {name: db, key: a, optional: true}}}]}]",
+                "{db: false}",
+                "{}",
+            ),
+        ];
+        for (pod, secrets, config_maps) in cases {
+            let (found_secrets, found_maps) = references(&read(&format!("{{{pod}}}")));
+            assert_eq!(found_secrets, read::<References>(secrets), "{pod}");
+            assert_eq!(found_maps, read::<References>(config_maps), "{pod}");
+        }
+    }
 }

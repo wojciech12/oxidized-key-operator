@@ -19,3 +19,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo nextest run --locked
+
+  # The operator on a kind cluster, under its own Role, with a stand-in Keycloak image. See hack/kind/ci.sh.
+  kind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: oxidized-key
+          # The Kubernetes version the operator is built against (k8s-openapi `v1_37`).
+          node_image: kindest/node:v1.37.0
+          # kind must be new enough to start that node image; v0.31 fails on its kubeadm config.
+          version: v0.33.0
+      - run: hack/kind/ci.sh

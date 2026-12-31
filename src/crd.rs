@@ -245,6 +245,28 @@ mod tests {
         assert_eq!(serde_json::to_value(read).unwrap(), written);
     }
 
+    // Intent: plan section 3, "The CRD has no scale subresource", and the `status` one that the
+    // operator writes.
+    #[test]
+    fn crd_has_the_status_subresource_and_no_scale() {
+        let crd = serde_json::to_value(Keycloak::crd()).unwrap();
+        let subresources = crd.pointer("/spec/versions/0/subresources").unwrap();
+
+        assert_eq!(subresources, &serde_json::json!({"status": {}}));
+    }
+
+    // Intent: plan section 3, `unsupported.podTemplate` is a passthrough: the API server keeps what
+    // the schema does not name, instead of pruning it.
+    #[test]
+    fn pod_template_keeps_the_fields_the_schema_does_not_name() {
+        let crd = serde_json::to_value(Keycloak::crd()).unwrap();
+        let template = crd
+            .pointer("/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/unsupported/properties/podTemplate")
+            .unwrap();
+
+        assert_eq!(template["x-kubernetes-preserve-unknown-fields"], true);
+    }
+
     // Intent: plan section 3, the resource supports these thirteen fields.
     #[test]
     fn crd_declares_the_thirteen_supported_fields() {
