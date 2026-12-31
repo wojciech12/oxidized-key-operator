@@ -112,8 +112,9 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
   3. `build_statefulset(&Keycloak, secret_hashes: &BTreeMap<String, String>) -> Result<StatefulSet, ConfigError>`: an error for a `podTemplate` that does not fit
   4. `build_ingress(&Keycloak) -> Option<Ingress>`
   5. `build_network_policy(&Keycloak) -> NetworkPolicy`
+  6. `build_hash_key(&Keycloak) -> Secret`: a random value, ours alone
 - The NetworkPolicy is on by default, as in upstream. It restricts the JGroups ports (7800 and 57800) to Keycloak pods, so other pods cannot join the cluster. No switch turns it off in this plan, because `networkPolicy` is not among the thirteen fields. Step 7 compares it with the recorded output.
-- Secret hashes use SHA-256 over the Secret data.
+- Secret hashes use SHA-256 over the Secret data. The pod template publishes one hash of them all, the random value of `build_hash_key` included. Without that value, anyone who may read pods but no Secrets could test guesses of a weak password on it (upstream's CVE-2026-136451).
 - Snapshot tests over typed expected output, including the NetworkPolicy.
 - Property tests written in this step under rule 6: serialization is deterministic, and a secret hash changes when and only when its Secret data changes.
 
@@ -127,7 +128,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 - Add `tokio` and a `kube::runtime::Controller` in `src/controller.rs`. The reconcile creates the children from step 3 on a `kind` cluster.
 - The operator runs in the cluster from this step, under its own ServiceAccount with a Role in one namespace. The Role allows `get` on named Secrets and ConfigMaps (not `list` or `watch`), create, patch and delete only on the children the operator owns, and status on `Keycloak`. It also allows `list` on pods, for step 5.
 - Every child resource carries an owner reference to its `Keycloak`, so deleting the `Keycloak` removes its children.
-- The admin Secret is created when it is absent and never updated. Keycloak reads the bootstrap admin password only when the cluster is first created, so a changed Secret would stop matching the real password. Upstream's is create-only too.
+- The admin Secret is created when it is absent and never updated. Keycloak reads the bootstrap admin password only when the cluster is first created, so a changed Secret would stop matching the real password. Upstream's is create-only too. The hash key Secret is created once in the same way, because another key would roll the pods.
 - Referenced Secrets and ConfigMaps (the database, TLS and truststore inputs) are read by name with `get`. The reconcile requeues after 10 seconds until the `Keycloak` is ready with no error and no rolling update, and then every 60 seconds, as upstream's retry and poll intervals do. A `Keycloak` being deleted is skipped. The operator watches no Secrets. Cost: a rotated Secret is noticed up to 60 seconds late.
 - Status has four conditions, `Ready`, `HasErrors`, `RollingUpdate` and `RecreateUpdateUsed`, plus `observedGeneration`. A failed pass gives `Ready=False`. The status is written only when it differs from the stored one. `lastTransitionTime` stays until the condition changes, because a new time on each pass would trigger the next pass.
 - The annotation `operator.keycloak.org/pause` pauses reconciliation of that `Keycloak`.
