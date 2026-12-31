@@ -457,33 +457,43 @@ mod tests {
     // which the status is checked again.
     #[test]
     fn ready_and_rolling_follow_the_pods() {
-        let kc = keycloak("{instances: 2}");
         let at = Time(Timestamp::from_second(100).unwrap());
-        // The StatefulSet's status; then Ready and its message, RollingUpdate and its message, and
-        // the next pass in seconds.
+        // The instances asked for, the StatefulSet's status; then Ready and its message, RollingUpdate
+        // and its message, and the next pass in seconds.
         let cases = [
             (
+                2,
                 "{observedGeneration: 1, replicas: 2, readyReplicas: 2, currentRevision: a, updateRevision: a}",
                 ("True", "", "False", "", 60),
             ),
             (
+                2,
                 "{observedGeneration: 1, replicas: 2, readyReplicas: 1, currentRevision: a, updateRevision: a}",
                 ("False", "Waiting for more replicas", "False", "", 10),
             ),
             (
+                2,
                 "{observedGeneration: 1, replicas: 2, currentRevision: a, updateRevision: a}",
                 ("False", "Waiting for more replicas", "False", "", 10),
             ),
             (
+                1,
+                "{observedGeneration: 1, replicas: 1, currentRevision: a, updateRevision: a}",
+                ("False", "Waiting for more replicas", "False", "", 10),
+            ),
+            (
+                2,
                 "{observedGeneration: 1, replicas: 2, readyReplicas: 2, currentRevision: a, updateRevision: b}",
                 ("True", "", "True", "Rolling out deployment update", 10),
             ),
             (
+                2,
                 "{observedGeneration: 0, replicas: 2, readyReplicas: 2, currentRevision: a, updateRevision: a}",
                 ("False", "Waiting for deployment status", "False", "", 10),
             ),
         ];
-        for (seen, (ready, ready_says, rolling, rolling_says, next)) in cases {
+        for (instances, seen, (ready, ready_says, rolling, rolling_says, next)) in cases {
+            let kc = keycloak(&format!("{{instances: {instances}}}"));
             let set: StatefulSet = read(&format!(
                 "{{metadata: {{generation: 1}}, spec: {{selector: {{}}, template: {{}}}}, status: {seen}}}"
             ));

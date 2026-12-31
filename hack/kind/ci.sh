@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Runs the operator on a fresh kind cluster, under the Role of `operator.yaml`, with a stand-in
 # Keycloak image, and checks what a live loop shows that the unit tests cannot. Run it from the
-# repository root. ENGINE is the container engine: docker in CI, podman on a Mac.
+# repository root. ENGINE is the container engine: docker in CI, podman on a Mac. CLUSTER is the
+# kind cluster, which must be the current kubectl context.
 set -euo pipefail
 
 ENGINE=${ENGINE:-docker}
+CLUSTER=${CLUSTER:-oxidized-key}
 SEL=app.kubernetes.io/instance=example
 # A pass takes about a second, so this long after a trigger is enough to see its effect.
 PASS=5
@@ -41,7 +43,7 @@ $ENGINE build -q -f hack/kind/stand-in.Containerfile -t localhost/keycloak-stand
 $ENGINE tag localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two
 for image in localhost/oxidized-key-operator:dev localhost/keycloak-stand-in:one localhost/keycloak-stand-in:two; do
   $ENGINE save -o "$WORK/image.tar" "$image"
-  kind load image-archive "$WORK/image.tar"
+  kind load image-archive --name "$CLUSTER" "$WORK/image.tar"
 done
 
 cargo run --locked --quiet --bin crdgen | kubectl apply -f -
