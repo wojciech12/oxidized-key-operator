@@ -17,6 +17,5 @@ jobs:
         with:
           tool: nextest
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      # nextest fails a run that finds no tests unless told otherwise.
-      - run: cargo nextest run --no-tests=pass
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo nextest run --locked

@@ -15,6 +15,7 @@ spec:
   replicas: 2
   selector: {matchLabels: *labels}
   serviceName: example-discovery
+  podManagementPolicy: Parallel
   template:
     metadata:
       labels:
@@ -25,9 +26,12 @@ spec:
         team: identity
       annotations:
         operator.keycloak.org/watched-secret-hash: HASH
+        # SHA-256 of `[name, key, content hash]`: no content was given.
+        operator.keycloak.org/cache-hash: 211f5db9e2a6a7a8463eba9649122345ff674450a4428dc634e5fb2f9461e19b
         operator.keycloak.org/watched-configmap-hash: CONFIGMAPS
     spec:
       restartPolicy: Always
+      imagePullSecrets: [{name: registry}]
       terminationGracePeriodSeconds: 90
       dnsPolicy: ClusterFirst
       automountServiceAccountToken: true
@@ -69,8 +73,7 @@ spec:
             - {name: http, containerPort: 8080, protocol: TCP}
             - {name: management, containerPort: 9000, protocol: TCP}
           resources:
-            requests: {memory: 1700Mi}
-            limits: {memory: 2Gi}
+            limits: {cpu: '1'}
           env:
             - {name: KC_CACHE_EMBEDDED_NODE_NAME, value: template}
             - {name: KC_HTTP_PORT, value: "8080"}
