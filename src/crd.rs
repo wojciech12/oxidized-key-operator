@@ -26,6 +26,8 @@ pub struct KeycloakSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_optimized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub db: Option<DatabaseSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpSpec>,
@@ -212,9 +214,9 @@ mod tests {
         assert_eq!(serde_json::to_value(read).unwrap(), written);
     }
 
-    // Intent: plan section 3, the resource supports these twelve fields.
+    // Intent: plan section 3, the resource supports these thirteen fields.
     #[test]
-    fn crd_declares_the_twelve_supported_fields() {
+    fn crd_declares_the_thirteen_supported_fields() {
         let crd = serde_json::to_value(Keycloak::crd()).unwrap();
         let fields: Vec<&String> = crd
             .pointer("/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties")
@@ -236,6 +238,7 @@ mod tests {
                 "image",
                 "ingress",
                 "instances",
+                "startOptimized",
                 "truststores",
                 "unsupported",
             ]

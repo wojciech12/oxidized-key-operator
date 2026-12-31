@@ -21,4 +21,6 @@ kubectl apply -f hack/kind/postgres.yaml -f hack/kind/operator.yaml -f hack/kind
 kubectl wait keycloak/example --for=condition=Ready --timeout=15m
 ```
 
+The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which Kubernetes does not let anyone change. A StatefulSet made by an earlier build of the operator must be deleted once, with `kubectl delete statefulset example --cascade=foreground`, which keeps the StatefulSet until its pods are gone, so that no new pod starts beside an old one; until then the `Keycloak` reports the refused update. Then the operator creates it and its pods again. Apply the CRD again too, for `startOptimized`.
+
 Delete it with `kind delete cluster --name oxidized-key`.

@@ -30,6 +30,8 @@ const PAUSE: &str = "operator.keycloak.org/pause";
 const FIELD_MANAGER: &str = "oxidized-key-operator";
 /// Upstream's poll interval. No Secret is watched, so this is also how late a change is noticed.
 const REQUEUE: Duration = Duration::from_secs(60);
+/// Upstream's retry interval, while a `Keycloak` is not ready, has an error or rolls out an update.
+const RETRY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -61,7 +63,7 @@ pub async fn run(client: Client) {
         .shutdown_on_signal()
         .run(
             reconcile,
-            |_, _, _| Action::requeue(REQUEUE),
+            |_, _, _| Action::requeue(RETRY),
             Arc::new(Context { client }),
         )
         .for_each(|result| async move {
@@ -76,8 +78,9 @@ pub async fn run(client: Client) {
     namespace = kc.namespace(), name = kc.name_any(), generation = kc.metadata.generation
 ))]
 async fn reconcile(kc: Arc<Keycloak>, context: Arc<Context>) -> Result<Action, kube::Error> {
-    if paused(&kc) {
-        // Removing the annotation is a change to the resource, which starts the next pass.
+    if paused(&kc) || kc.metadata.deletion_timestamp.is_some() {
+        // Removing the annotation is a change to the resource, which starts the next pass. A
+        // deleted resource has no next one.
         return Ok(Action::await_change());
     }
     let applied = apply_children(&kc, &context.client).await;
@@ -93,7 +96,23 @@ async fn reconcile(kc: Arc<Keycloak>, context: Arc<Context>) -> Result<Action, k
         api.patch_status(&kc.name_any(), &PatchParams::default(), &patch)
             .await?;
     }
-    Ok(Action::requeue(REQUEUE))
+    Ok(Action::requeue(next_pass(&status)))
+}
+
+/// Sooner until the `Keycloak` is ready, with no error and no rolling update.
+fn next_pass(status: &KeycloakStatus) -> Duration {
+    // The order `status` lists them in: Ready, HasErrors, RollingUpdate.
+    let settled = [
+        ConditionStatus::True,
+        ConditionStatus::False,
+        ConditionStatus::False,
+    ];
+    let mut found = status.conditions.iter().zip(settled);
+    if found.all(|(condition, wanted)| condition.status == wanted) {
+        REQUEUE
+    } else {
+        RETRY
+    }
 }
 
 fn paused(kc: &Keycloak) -> bool {
@@ -249,7 +268,7 @@ fn status(kc: &Keycloak, applied: Result<&StatefulSet, &Error>, now: Time) -> Ke
             last_transition_time: since.or_else(|| (status != Unknown).then(|| now.clone())),
         }
     };
-    // A failed pass learns nothing about the pods, so what was last seen stays.
+    // A failed pass learns nothing about an update, so what was last seen stays.
     let kept = |kind: &str| {
         old(kind)
             .cloned()
@@ -297,7 +316,8 @@ fn status(kc: &Keycloak, applied: Result<&StatefulSet, &Error>, now: Time) -> Ke
             )
         }
         Err(error) => (
-            kept("Ready"),
+            // What was asked for is not applied, whatever still runs.
+            condition("Ready", False, "The last pass failed".into()),
             condition("HasErrors", True, error.to_string()),
             kept("RollingUpdate"),
             kept("RecreateUpdateUsed"),
@@ -343,6 +363,12 @@ mod tests {
         };
 
         let first = status(&kc, Ok(&set), at(100));
+        // Intent: plan step 4, a retry after 10 s until Ready with no error and no rolling
+        // update, else 60 s.
+        assert_eq!(next_pass(&first), REQUEUE);
+        let mut rolling = set.clone();
+        rolling.status.as_mut().unwrap().update_revision = Some("b".into());
+        assert_eq!(next_pass(&status(&kc, Ok(&rolling), at(100))), RETRY);
         assert_eq!(first.observed_generation, Some(1));
         assert_eq!(
             summary(&first),
@@ -360,8 +386,9 @@ mod tests {
         let after = status(&kc, Err(&failed), at(300));
         assert_eq!(
             summary(&after)[..2],
-            ["Ready True Some(100)", "HasErrors True Some(300)"]
+            ["Ready False Some(300)", "HasErrors True Some(300)"]
         );
+        assert_eq!(next_pass(&after), RETRY);
         assert_eq!(
             after.conditions[1].message,
             "cache.configMapFile: needs both a name and a key"

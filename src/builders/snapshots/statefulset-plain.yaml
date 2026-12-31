@@ -13,6 +13,7 @@ metadata:
 spec:
   selector: {matchLabels: *labels}
   serviceName: example-discovery
+  podManagementPolicy: Parallel
   template:
     metadata:
       labels: &pod_labels

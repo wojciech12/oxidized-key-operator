@@ -5,14 +5,14 @@
 **Purpose:** learn Rust by building a small Keycloak operator for personal test clusters. This is not a drop-in replacement for the official `keycloak-operator`. Learning is the primary goal, and simple code comes first.
 
 **In scope**
-- A `Keycloak` resource (`k8s.keycloak.org/v2beta1`) with the twelve fields in section 3.
+- A `Keycloak` resource (`k8s.keycloak.org/v2beta1`) with the thirteen fields in section 3.
 - A `KeycloakRealmImport` resource, with placeholders that keep realm secrets in Kubernetes Secrets.
 - Reconciling the admin Secret, Services, StatefulSet, Ingress, NetworkPolicy and the import Job. The operator runs in the cluster under its own ServiceAccount.
-- Safe updates: an image change stops the old pods before the new ones start; a changed referenced Secret or ConfigMap rolls the pods.
+- Safe updates: an image change stops the old pods before the new ones start; a changed referenced Secret or ConfigMap rolls the pods, and a changed cache file stops them all first.
 - A comparison with recorded output of the official operator.
 
 **Out of scope (not planned as steps)**
-- The other nineteen of the 31 spec fields of the upstream 26.8.4 `Keycloak` resource, including `proxy` and `version` `v2alpha1`.
+- The other eighteen of the 31 spec fields of the upstream 26.8.4 `Keycloak` resource, including `proxy` and `version` `v2alpha1`.
 - ServiceMonitor, the update Job, and taking over servers that the official operator runs.
 - The `v2alpha1` OIDC and SAML client resources.
 - OpenTelemetry, Prometheus metrics and Grafana dashboards.
@@ -20,7 +20,7 @@
 - A daily upstream check.
 - A live Java process for comparison.
 
-**Parity claim:** the builders match recorded output of the official operator for the recorded inputs, except three named fields (section 5, step 7). This plan does not claim 1:1 parity, and does not claim zero YAML diff. The admin password is random, and two annotations hash text made by Java's serializer, so a zero-diff comparison is not reachable. The Java builders would also need a Quarkus runtime and JDK 21 or newer, which the recorded-output comparison avoids.
+**Parity claim:** the builders match recorded output of the official operator for the recorded inputs, except five named fields (section 5, step 7). This plan does not claim 1:1 parity, and does not claim zero YAML diff. The admin password is random, and two annotations hash text made by Java's serializer, so a zero-diff comparison is not reachable. The Java builders would also need a Quarkus runtime and JDK 21 or newer, which the recorded-output comparison avoids.
 
 ## 2. Accepted cuts
 
@@ -35,10 +35,11 @@ All six cuts from the review are accepted. Each one's loss is stated here.
 
 ## 3. Supported Keycloak fields
 
-The `Keycloak` resource supports these twelve of the 31 upstream spec fields:
+The `Keycloak` resource supports these thirteen of the 31 upstream spec fields:
 
 - `instances`
 - `image`
+- `startOptimized`
 - `db` (`vendor`, `host`, `port`, `database`, `usernameSecret`, `passwordSecret`)
 - `http` (`tlsSecret`)
 - `hostname`
@@ -81,7 +82,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 ### Step 1 — The `Keycloak` resource with the named fields
 
 **What changes**
-- `Keycloak` custom resource with the twelve fields of section 3, derived with `#[derive(CustomResource, Serialize, Deserialize, Clone, Debug, JsonSchema)]`.
+- `Keycloak` custom resource with the thirteen fields of section 3, derived with `#[derive(CustomResource, Serialize, Deserialize, Clone, Debug, JsonSchema)]`.
 - A `crdgen` binary prints the CRD YAML. The operator installs this CRD, and nothing else declares the fields.
 - Unit tests deserialize an example that uses only these fields and serialize it back.
 
@@ -92,11 +93,11 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 ### Step 2 — Option mapping, with property tests
 
 **What changes**
-- A pure function `fn build_options(spec: &KeycloakSpec) -> Result<Vec<KcOption>, ConfigError>`. It ports upstream's `KeycloakDistConfigurator` for the twelve fields.
+- A pure function `fn build_env(spec: &KeycloakSpec, ..) -> Result<Vec<EnvVar>, ConfigError>`, which also takes the variables a pod adds. It ports upstream's `KeycloakDistConfigurator` for the fields of section 3.
 - Precedence, highest first, first value wins: `unsupported.podTemplate` > first-class fields > `additionalOptions` > `env`. Upstream applies the same order in its deployment code, and `env` is the lowest level.
 - Each additional option also gets a `KCKEY_` companion variable, as upstream does.
 - Table tests: `db.vendor: postgres` produces `KC_DB=postgres`.
-- Hegel property tests (`#[hegel::test]`, `#[hegel::composite]`): output is deterministic for any spec, and the precedence holds for any collision. Written and reviewed under rule 6, in this step, not later.
+- Hegel property tests (`#[hegel::test]`, `#[hegel::composite]`): the precedence holds for any collision. Written and reviewed under rule 6, in this step, not later.
 
 **Rust concepts you will learn:** borrowing (`&KeycloakSpec`), `match` and `if let`, iterators, `Result<T, E>` with `thiserror`.
 
@@ -111,7 +112,7 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
   3. `build_statefulset(&Keycloak, secret_hashes: &BTreeMap<String, String>) -> Result<StatefulSet, ConfigError>`: an error for a `podTemplate` that does not fit
   4. `build_ingress(&Keycloak) -> Option<Ingress>`
   5. `build_network_policy(&Keycloak) -> NetworkPolicy`
-- The NetworkPolicy is on by default, as in upstream. It restricts the JGroups ports (7800 and 57800) to Keycloak pods, so other pods cannot join the cluster. No switch turns it off in this plan, because `networkPolicy` is not among the twelve fields. Step 7 compares it with the recorded output.
+- The NetworkPolicy is on by default, as in upstream. It restricts the JGroups ports (7800 and 57800) to Keycloak pods, so other pods cannot join the cluster. No switch turns it off in this plan, because `networkPolicy` is not among the thirteen fields. Step 7 compares it with the recorded output.
 - Secret hashes use SHA-256 over the Secret data.
 - Snapshot tests over typed expected output, including the NetworkPolicy.
 - Property tests written in this step under rule 6: serialization is deterministic, and a secret hash changes when and only when its Secret data changes.
@@ -127,8 +128,8 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 - The operator runs in the cluster from this step, under its own ServiceAccount with a Role in one namespace. The Role allows `get` on named Secrets and ConfigMaps (not `list` or `watch`), create, patch and delete only on the children the operator owns, and status on `Keycloak`.
 - Every child resource carries an owner reference to its `Keycloak`, so deleting the `Keycloak` removes its children.
 - The admin Secret is created when it is absent and never updated. Keycloak reads the bootstrap admin password only when the cluster is first created, so a changed Secret would stop matching the real password. Upstream's is create-only too.
-- Referenced Secrets and ConfigMaps (the database, TLS and truststore inputs) are read by name with `get`. The reconcile requeues every 60 seconds, as upstream's poll interval does. The operator watches no Secrets. Cost: a rotated Secret is noticed up to 60 seconds late.
-- Status has four conditions, `Ready`, `HasErrors`, `RollingUpdate` and `RecreateUpdateUsed`, plus `observedGeneration`. The status is written only when it differs from the stored one. `lastTransitionTime` stays until the condition changes, because a new time on each pass would trigger the next pass.
+- Referenced Secrets and ConfigMaps (the database, TLS and truststore inputs) are read by name with `get`. The reconcile requeues after 10 seconds until the `Keycloak` is ready with no error and no rolling update, and then every 60 seconds, as upstream's retry and poll intervals do. A `Keycloak` being deleted is skipped. The operator watches no Secrets. Cost: a rotated Secret is noticed up to 60 seconds late.
+- Status has four conditions, `Ready`, `HasErrors`, `RollingUpdate` and `RecreateUpdateUsed`, plus `observedGeneration`. A failed pass gives `Ready=False`. The status is written only when it differs from the stored one. `lastTransitionTime` stays until the condition changes, because a new time on each pass would trigger the next pass.
 - The annotation `operator.keycloak.org/pause` pauses reconciliation of that `Keycloak`.
 - The test cluster gets a Postgres pod and a self-signed TLS Secret, so the loop covers `db` and `http.tlsSecret`.
 
@@ -140,9 +141,10 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 
 **What changes**
 - Before this step, an image change is not handled at all. This step adds it as its own change, because a plain rolling update would run two Keycloak versions on one database and cache. Upstream's guide says incompatible versions need all old nodes stopped first.
-- The builder takes the live StatefulSet: `build_statefulset(kc, hashes, current: Option<&StatefulSet>)`. When the live image differs from the spec's image, the operator scales the StatefulSet to zero and waits for the old pods to stop. Only then is the new template applied. A `cache` change takes the same path.
+- The builder takes the live StatefulSet: `build_statefulset(kc, hashes, current: Option<&StatefulSet>)`. When the live image differs from the spec's image, the operator scales the StatefulSet to zero and waits for the old pods to stop. Only then is the new template applied. A `cache` change takes the same path, an edit of the cache file's content included: a pod annotation hashes the `KC_CACHE_CONFIG_FILE` variable the server gets, wherever it was set, with the cache ConfigMap's name and content.
+- The StatefulSet uses `podManagementPolicy: Parallel`. In order, a pod that is not ready blocks every later change, the one that repairs it too. The field cannot change, so an older StatefulSet is deleted once, with `--cascade=foreground` so that its pods are gone first.
 - The `Keycloak` has no update strategy field. The operator always recreates the pods on an image change, and a manifest cannot choose another way.
-- A referenced Secret or ConfigMap whose content changes updates a hash in the pod template's annotation. A changed hash rolls the pods.
+- A referenced Secret or ConfigMap whose content changes updates a hash in the pod template's annotation. A changed hash rolls the pods, except the cache file's, which stops them all first.
 
 **Rust concepts you will learn:** `match` over state, passing live state into pure functions.
 
@@ -165,9 +167,9 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 ### Step 7 — Comparison with recorded output
 
 **What changes**
-- Record the official operator's output once: the resources it creates, about twelve per CR, for the example CRs and a few variants that use only the twelve fields. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
+- Record the official operator's output once: the resources it creates, about twelve per CR, for the example CRs, without the `resources` in their `podTemplate`, and a few variants that use only the thirteen fields. Store the YAML in `tests/recorded/`, with the upstream tag in the file header.
 - Render the same inputs with our builders and compare the Services, StatefulSet, Ingress, NetworkPolicy, admin Secret and import Job, with a structural diff (`similar` crate). The NetworkPolicy must be in this list, or the test would pass without it.
-- Three fields are ignored, and only these three: the random admin password, and the two annotations that hash text made by Java.
+- Five fields are ignored, and only these five: the random admin password, the two annotations that hash text made by Java, the StatefulSet's `podManagementPolicy` and our `cache-hash` annotation. No recorded input sets `resources` or `imagePullSecrets` in `podTemplate`, which we keep and upstream replaces.
 
 **Rust concepts you will learn:** file reading, structural diffs.
 
@@ -196,11 +198,11 @@ The CRD has no scale subresource, so `kubectl scale` does not apply to a `Keyclo
 | Step | Focus | New Rust concept | Checkpoint |
 |---|---|---|---|
 | 0 | Crate, CI, pin 26.8.4 | Cargo crates, `clippy` | CI green |
-| 1 | `Keycloak` resource | `struct`, `Option`, `derive`, `serde` | `crdgen` output matches upstream for the twelve fields |
+| 1 | `Keycloak` resource | `struct`, `Option`, `derive`, `serde` | `crdgen` output matches upstream for the thirteen fields |
 | 2 | Option mapping | borrowing, `match`, `Result` | Table and property tests pass |
 | 3 | Pure builders with NetworkPolicy | ownership, `Default`, SHA-256 | Snapshot tests pass |
 | 4 | First live loop | `async`, `tokio`, `Arc`, `?` | Keycloak pods `Ready` in `kind` |
 | 5 | Safe updates | `match` over state | Image change never overlaps old and new pods |
 | 6 | Realm import | `serde_json::Value`, enums | Realm imported and signed in to |
-| 7 | Comparison with recorded output | file IO, `similar` | Matches, except three named fields |
+| 7 | Comparison with recorded output | file IO, `similar` | Matches, except five named fields |
 | 8 | Image and manifests | `musl`, multi-stage builds | Example reconciles from the manifests |

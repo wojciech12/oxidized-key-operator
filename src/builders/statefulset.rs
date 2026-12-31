@@ -28,9 +28,12 @@ pub(crate) const MIGRATING: &str = "operator.keycloak.org/migrating";
 pub(crate) const RECREATE: &str = "operator.keycloak.org/recreate-update";
 pub(crate) const UPDATE_REASON: &str = "operator.keycloak.org/update-reason";
 const UPDATE_HASH: &str = "operator.keycloak.org/update-hash";
+/// Ours, on the pod template: which cache file the pods run with, wherever it was named, and the
+/// content of the cache ConfigMap.
+const CACHE_HASH: &str = "operator.keycloak.org/cache-hash";
 
 /// The hashes of what the pods read, by name. A change in one changes the pod template, which rolls
-/// the pods.
+/// the pods, or stops them all first when it is the cache ConfigMap.
 #[derive(Default)]
 pub struct Hashes {
     pub secrets: BTreeMap<String, String>,
@@ -109,24 +112,19 @@ fn update(set: &mut StatefulSet, current: &StatefulSet) {
 /// Why every old pod must stop before a new one starts, if it must: two images or two cache setups
 /// must not run on one database and cluster.
 fn recreate_reason(current: &StatefulSet, desired: &StatefulSet) -> Option<String> {
-    fn pod(set: &StatefulSet) -> Option<(&Container, Option<&str>)> {
+    let image = |set: &StatefulSet| {
         let pod = set.spec.template.spec.as_ref()?;
-        let mut volumes = pod.volumes.iter().flatten();
-        let cache = volumes.find(|volume| volume.name == CACHE_VOLUME);
-        let cache = cache.and_then(|volume| volume.config_map.as_ref());
-        Some((pod.containers.first()?, cache.map(|c| c.name.as_str())))
-    }
-    let cache_file = |container: &Container| {
-        let mut env = container.env.iter().flatten();
-        let file = env.find(|v| v.name == "KC_CACHE_CONFIG_FILE");
-        file.and_then(|v| v.value.clone())
+        pod.containers.first()?.image.clone()
     };
-    let (old, old_map) = pod(current)?;
-    let (new, new_map) = pod(desired)?;
-    if old.image != new.image {
-        let image = |c: &Container| c.image.clone().unwrap_or_default();
-        Some(format!("Image changed {} -> {}", image(old), image(new)))
-    } else if (old_map, cache_file(old)) != (new_map, cache_file(new)) {
+    let cache = |set: &StatefulSet| {
+        let metadata = set.spec.template.metadata.as_ref()?;
+        metadata.annotations.as_ref()?.get(CACHE_HASH).cloned()
+    };
+    let (old, new) = (image(current), image(desired));
+    if old != new {
+        let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
+        Some(format!("Image changed {old} -> {new}"))
+    } else if cache(current) != cache(desired) {
         Some("Cache changed".into())
     } else {
         None
@@ -179,8 +177,6 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
     }
 
     let mut pod = template.spec.unwrap_or_default();
-    // Upstream replaces these with the resource's own list, a field this operator does not have.
-    pod.image_pull_secrets = None;
     pod.restart_policy.get_or_insert("Always".into());
     pod.termination_grace_period_seconds.get_or_insert(30);
     pod.dns_policy.get_or_insert("ClusterFirst".into());
@@ -224,6 +220,16 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
         );
     }
     keycloak_container(kc, &mut pod.containers[0])?;
+    // `additionalOptions`, `env` and the template can name the cache file too.
+    let mut env = pod.containers[0].env.iter().flatten();
+    let variable = env.find(|v| v.name == "KC_CACHE_CONFIG_FILE");
+    let mut volumes = pod.volumes.iter().flatten();
+    let volume = volumes.find(|volume| volume.name == CACHE_VOLUME);
+    let map = volume.and_then(|v| v.config_map.as_ref()).map(|c| &c.name);
+    if variable.is_some() || map.is_some() {
+        let content = map.and_then(|name| hashes.config_maps.get(name));
+        annotations.insert(CACHE_HASH.into(), json_hash(&(variable, map, content)));
+    }
     // What separates a rolling update from a change of hashes alone.
     let server = (&pod.containers[0].args, &pod.containers[0].env);
     set_annotations.insert(UPDATE_HASH.into(), json_hash(&server));
@@ -240,6 +246,8 @@ fn desired_statefulset(kc: &Keycloak, hashes: &Hashes) -> Result<StatefulSet, Co
                 ..Default::default()
             },
             service_name: Some(discovery_service_name(&name)),
+            // In order, a pod that is not ready blocks every later change, the one that repairs it too.
+            pod_management_policy: Some("Parallel".into()),
             template,
             ..Default::default()
         },
@@ -348,8 +356,8 @@ fn keycloak_container(kc: &Keycloak, container: &mut Container) -> Result<(), Co
     if args.is_empty() {
         args.extend(["--verbose".into(), "start".into()]);
     }
-    // A custom image is taken to be built already.
-    if kc.spec.image.is_some() {
+    // Unless `startOptimized` says otherwise, a custom image is taken to be built already.
+    if kc.spec.start_optimized.unwrap_or(kc.spec.image.is_some()) {
         args.push("--optimized".into());
     }
     // JGroups needs the address to form a cluster over IPv6.
@@ -387,13 +395,14 @@ fn keycloak_container(kc: &Keycloak, container: &mut Container) -> Result<(), Co
         port("management", MANAGEMENT_PORT),
     ]);
 
-    // Upstream's defaults, which also replace any `resources` of the template.
     let memory = |value: &str| Some(BTreeMap::from([("memory".into(), Quantity(value.into()))]));
-    container.resources = Some(ResourceRequirements {
-        requests: memory("1700Mi"),
-        limits: memory("2Gi"),
-        ..Default::default()
-    });
+    container
+        .resources
+        .get_or_insert_with(|| ResourceRequirements {
+            requests: memory("1700Mi"),
+            limits: memory("2Gi"),
+            ..Default::default()
+        });
     container.env = Some(env(kc)?);
     Ok(())
 }
@@ -527,6 +536,8 @@ fn add_telemetry(env: &mut Vec<EnvVar>, name: &str, namespace: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
+
     use hegel::TestCase;
     use hegel::generators as gs;
     use k8s_openapi::ByteString;
@@ -553,7 +564,7 @@ mod tests {
             metadata: {labels: {team: identity, app: replaced}}
             spec:
               terminationGracePeriodSeconds: 90
-              imagePullSecrets: [{name: dropped}]
+              imagePullSecrets: [{name: registry}]
               topologySpreadConstraints:
                 - {maxSkew: 2, topologyKey: rack, whenUnsatisfiable: DoNotSchedule}
               volumes: [{name: own, emptyDir: {}}]
@@ -635,6 +646,11 @@ mod tests {
                 "Image changed registry.example.test/keycloak:1 -> registry.example.test/keycloak:2",
             ),
             (cache, "Cache changed"),
+            (
+                "{instances: 2, image: 'registry.example.test/keycloak:1', \
+                 additionalOptions: [{name: cache-config-file, value: cache/other.xml}]}",
+                "Cache changed",
+            ),
         ];
         for (new, reason) in cases {
             let running = live(built(&keycloak(old), None), 1, 1, 2);
@@ -655,6 +671,125 @@ mod tests {
             assert_eq!(up.spec.replicas, Some(2));
             assert_eq!(up.spec.template, built(&new, None).spec.template);
             assert_eq!(marks(&up), [Some("false"), Some("true"), Some(reason)]);
+        }
+    }
+
+    /// An image, and the name, key and content of a cache file. Two of each, so that they meet often.
+    type Setup = (u8, Option<(u8, u8, u8)>);
+
+    /// The instances, whether to log more, which only rolls the pods, and the setup.
+    type Wanted = (usize, bool, Setup);
+
+    #[hegel::composite]
+    fn wanted_state(tc: &TestCase) -> Wanted {
+        let bit = || tc.draw(gs::integers::<u8>().min_value(0).max_value(1));
+        let setup = (bit(), (bit() == 1).then(|| (bit(), bit(), bit())));
+        let instances = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
+        (instances, bit() == 1, setup)
+    }
+
+    // Intent: plan step 5, "The old and new pods never run together", in whatever order the
+    // operator, the StatefulSet controller and the person who edits the resource act, and the
+    // change arrives once the edits stop.
+    #[hegel::test(test_cases = 1000)]
+    fn pods_of_two_images_or_caches_never_run_together(tc: TestCase) {
+        let build = |(instances, debug, (image, cache)): Wanted, current: Option<&StatefulSet>| {
+            let mut hashes = Hashes::default();
+            let cache = cache.map_or(String::new(), |(name, key, content)| {
+                hashes.config_maps = BTreeMap::from([(format!("c{name}"), content.to_string())]);
+                format!(", cache: {{configMapFile: {{name: c{name}, key: k{key}}}}}")
+            });
+            let options = match debug {
+                true => ", additionalOptions: [{name: log-level, value: debug}]",
+                false => "",
+            };
+            let spec = format!("{{instances: {instances}, image: 'i:{image}'{cache}{options}}}");
+            build_statefulset(&keycloak(&spec), &hashes, current).unwrap()
+        };
+        let mut wanted = tc.draw(wanted_state());
+        let mut applied = wanted;
+        let mut set = live(build(wanted, None), 1, 0, 0);
+        // What the controller last saw, with what its template gives, and the running pods.
+        let mut seen = (set.clone(), applied);
+        let mut pods: Vec<(bool, Setup)> = Vec::new();
+        let edits = tc.draw(gs::integers::<usize>().min_value(0).max_value(60));
+        // After the edits, the operator, the status and the pods take turns until all is done.
+        for step in 0..edits + 3 * 16 {
+            // One edit to three turns of each of the others, so that pods get to run between edits.
+            let action = match step.checked_sub(edits) {
+                None => match tc.draw(gs::integers::<u8>().min_value(0).max_value(9)) {
+                    0 => 0,
+                    random => (random - 1) % 3 + 1,
+                },
+                Some(turn) => (turn % 3) as u8 + 1,
+            };
+            match action {
+                // One part at a time, so that a change of the cache alone is common.
+                0 => {
+                    let next = tc.draw(wanted_state());
+                    match tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
+                        0 => wanted.0 = next.0,
+                        1 => wanted.1 = next.1,
+                        2 => wanted.2.0 = next.2.0,
+                        _ => wanted.2.1 = next.2.1,
+                    }
+                }
+                1 => {
+                    let next = build(wanted, Some(&set));
+                    if next.spec.template != set.spec.template {
+                        applied = wanted;
+                    }
+                    let generation = set.metadata.generation.unwrap();
+                    let status = set.status.take();
+                    let changed = i64::from(next.spec != set.spec);
+                    set = StatefulSet { status, ..next };
+                    set.metadata.generation = Some(generation + changed);
+                }
+                2 => {
+                    seen = (set.clone(), applied);
+                    set = live(
+                        set.clone(),
+                        set.metadata.generation.unwrap(),
+                        set.metadata.generation.unwrap(),
+                        pods.len() as i32,
+                    );
+                }
+                _ => {
+                    let replicas = seen.0.spec.replicas.unwrap() as usize;
+                    let pod = (seen.1.1, seen.1.2);
+                    let old = pods.iter().position(|found| *found != pod);
+                    match (pods.len().cmp(&replicas), old) {
+                        (Ordering::Less, _) => pods.push(pod),
+                        (Ordering::Greater, _) => drop(pods.pop()),
+                        // A rolling update, one pod at a time.
+                        (Ordering::Equal, Some(old)) => drop(pods.remove(old)),
+                        (Ordering::Equal, None) => {}
+                    }
+                }
+            }
+            tc.note(&format!(
+                "wanted {wanted:?}, applied {applied:?}, pods {pods:?}"
+            ));
+            assert!(pods.iter().all(|pod| pod.1 == pods[0].1), "{pods:?}");
+        }
+        assert_eq!(pods, vec![(wanted.1, wanted.2); wanted.0]);
+    }
+
+    // Intent: plan section 3, upstream's `startOptimized`; unset, a custom image is taken to be
+    // prebuilt.
+    #[test]
+    fn start_optimized_overrides_what_the_image_says() {
+        let cases = [
+            ("{}", false),
+            ("{image: 'i:1'}", true),
+            ("{image: 'i:1', startOptimized: false}", false),
+            ("{startOptimized: true}", true),
+        ];
+        for (spec, expected) in cases {
+            let pod = built(&keycloak(spec), None).spec.template.spec.unwrap();
+            let args = pod.containers[0].args.as_ref().unwrap();
+
+            assert_eq!(args.contains(&"--optimized".into()), expected, "{spec}");
         }
     }
 

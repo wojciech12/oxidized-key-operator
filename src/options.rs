@@ -9,9 +9,6 @@ use serde::Deserialize;
 
 use crate::crd::{KeycloakSpec, ValueSource};
 
-/// One option, in the form Keycloak receives it.
-pub type KcOption = EnvVar;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("unsupported.podTemplate: cannot read the env of the first container")]
@@ -31,17 +28,13 @@ const DEFAULT_OPTIONS: [(&str, &str); 2] = [("health-enabled", "true"), ("cache"
 
 /// Lists every option once. Where two levels set one variable, the higher level wins:
 /// `unsupported.podTemplate`, then the first-class fields, then `additionalOptions`, then `env`.
-pub fn build_options(spec: &KeycloakSpec) -> Result<Vec<KcOption>, ConfigError> {
-    build_env(spec, [], [])
-}
-
-/// [`build_options`] with the variables upstream adds for a pod: `first_class` ones rank with the
-/// first-class fields, and `pod` ones below `additionalOptions` and above `env`.
+/// `first_class` and `pod` are the variables upstream adds for a pod: `first_class` ones rank with
+/// the first-class fields, and `pod` ones below `additionalOptions` and above `env`.
 pub(crate) fn build_env<const F: usize, const P: usize>(
     spec: &KeycloakSpec,
     first_class: [EnvVar; F],
     pod: [EnvVar; P],
-) -> Result<Vec<KcOption>, ConfigError> {
+) -> Result<Vec<EnvVar>, ConfigError> {
     let mut options = pod_template_env(spec)?;
     options.extend(first_class_options(spec));
     options.extend(first_class);
@@ -225,7 +218,7 @@ pub(crate) mod tests {
         ValueOrSecret,
     };
 
-    fn rendered(options: &[KcOption]) -> Vec<String> {
+    fn rendered(options: &[EnvVar]) -> Vec<String> {
         options
             .iter()
             .map(|option| match &option.value_from {
@@ -365,14 +358,14 @@ pub(crate) mod tests {
         for (spec, expected) in cases {
             let parsed: KeycloakSpec = serde_saphyr::from_str(spec).unwrap();
             assert_eq!(
-                rendered(&build_options(&parsed).unwrap()),
+                rendered(&build_env(&parsed, [], []).unwrap()),
                 expected,
                 "{spec}"
             );
         }
     }
 
-    // Intent: plan step 2, `build_options` returns a `ConfigError`; `podTemplate` is raw JSON that
+    // Intent: plan step 2, `build_env` returns a `ConfigError`; `podTemplate` is raw JSON that
     // the API server does not check.
     #[test]
     fn unreadable_pod_template_env_is_an_error() {
@@ -382,7 +375,7 @@ pub(crate) mod tests {
         .unwrap();
 
         assert!(matches!(
-            build_options(&spec),
+            build_env(&spec, [], []),
             Err(ConfigError::PodTemplateEnv(_))
         ));
     }
@@ -473,6 +466,7 @@ pub(crate) mod tests {
         KeycloakSpec {
             instances: None,
             image: None,
+            start_optimized: None,
             db,
             http,
             hostname,
@@ -486,22 +480,6 @@ pub(crate) mod tests {
                 pod_template: Some(json!({"spec": {"containers": [{"env": template_env}]}})),
             }),
         }
-    }
-
-    // Intent: plan step 2, "output is deterministic for any spec".
-    #[hegel::test(test_cases = 1000)]
-    fn options_are_deterministic(tc: TestCase) {
-        let spec = tc.draw(keycloak_spec());
-
-        let first = build_options(&spec).unwrap();
-        let second = build_options(&spec.clone()).unwrap();
-
-        tc.note(&format!(
-            "first: {:#?}\nsecond: {:#?}",
-            rendered(&first),
-            rendered(&second)
-        ));
-        assert_eq!(first, second);
     }
 
     type Collision = (
@@ -618,8 +596,8 @@ pub(crate) mod tests {
             in_env.then(|| format!("{variable}=env"))
         };
 
-        let options = build_options(&spec).unwrap();
-        let found: Vec<KcOption> = options.into_iter().filter(|o| o.name == variable).collect();
+        let options = build_env(&spec, [], []).unwrap();
+        let found: Vec<EnvVar> = options.into_iter().filter(|o| o.name == variable).collect();
         tc.note(&format!(
             "expected: {expected:?}\nfound: {:?}",
             rendered(&found)

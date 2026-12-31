@@ -6,6 +6,8 @@ metadata:
 spec:
   instances: 2
   image: quay.io/keycloak/keycloak:26.8.4
+  # A named image is taken to be prebuilt unless this is false. The stock image is not.
+  startOptimized: false
   db:
     vendor: postgres
     host: postgres
