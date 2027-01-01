@@ -37,4 +37,4 @@ The operator creates its StatefulSet with `podManagementPolicy: Parallel`, which
 
 Delete it with `kind delete cluster --name oxidized-key`.
 
-CI runs the checks of `ci.sh` on a fresh kind cluster, with a stand-in image instead of Keycloak. Locally, `ENGINE=podman` runs them on a cluster of your own; the script does not delete the cluster it runs on.
+CI runs the checks of `ci.sh` on a fresh kind cluster, with a stand-in image instead of Keycloak, and on another one those of `clients.sh`, which need a real Keycloak for client resources. Locally, `ENGINE=podman` runs either on a fresh cluster of your own; the scripts do not delete the cluster they run on.

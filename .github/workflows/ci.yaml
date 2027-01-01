@@ -41,3 +41,15 @@ jobs:
           # kind must be new enough to start that node image; v0.31 fails on its kubeadm config.
           version: v0.33.0
       - run: hack/kind/ci.sh
+
+  # The client resources against a real Keycloak. See hack/kind/clients.sh.
+  clients:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: oxidized-key
+          node_image: kindest/node:v1.37.0
+          version: v0.33.0
+      - run: hack/kind/clients.sh
