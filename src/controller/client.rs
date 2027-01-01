@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::admin_api::AdminApi;
 use super::{Context, Error, REQUEUE, RETRY, condition, found, paused, realm_import};
 use crate::builders::server_address;
-use crate::crd::client::ClientStatus;
+use crate::crd::client::{ClientStatus, ClientTarget};
 use crate::crd::{ConditionStatus, Keycloak};
 use crate::options::build_env;
 
@@ -45,12 +45,17 @@ pub(super) trait ClientResource:
 {
     /// Upstream's, so that a resource of the official operator keeps its mark.
     const FINALIZER: &'static str;
-    /// The names of the `Keycloak` and of the realm.
-    fn target(&self) -> (&str, &str);
+    /// The protocol of the kind's clients.
+    const PROTOCOL: &'static str;
+    fn target(&self) -> &ClientTarget;
     fn client_status(&self) -> Option<&ClientStatus>;
     /// What to write to Keycloak.
     fn desired(&self, secrets: &Api<Secret>)
     -> impl Future<Output = Result<Desired, Error>> + Send;
+    /// What to write over `found`, the client that Keycloak has.
+    fn over(body: Value, _found: &Value) -> Value {
+        body
+    }
 }
 
 pub(super) struct Desired {
@@ -241,8 +246,10 @@ async fn sync<K: ClientResource>(
     client: &Client,
     namespace: &str,
 ) -> Result<Outcome, Error> {
-    let (keycloak, realm) = resource.target();
-    let (keycloak, realm) = (keycloak.to_owned(), realm.to_owned());
+    let ClientTarget {
+        keycloak_cr_name: keycloak,
+        realm,
+    } = resource.target().clone();
     let id = resource.name_any();
     let kc = Api::<Keycloak>::namespaced(client.clone(), namespace)
         .get_opt(&keycloak)
@@ -255,7 +262,12 @@ async fn sync<K: ClientResource>(
         // With no server or no feature there is no one to ask, and the client stays.
         if let Some(kc) = kc.filter(feature_enabled) {
             let server = connect(&kc, &secrets).await?;
-            server.delete(&realm, &id).await?;
+            // A claim can outlast its client: the first write got no answer, or the client was
+            // deleted by hand. A client of the other protocol is not this resource's.
+            let found = server.find(&realm, &id).await?;
+            if found.is_some_and(|found| found["protocol"] == K::PROTOCOL) {
+                server.delete(&realm, &id).await?;
+            }
         }
         release(api, resource).await?;
         return Ok(Outcome::Released);
@@ -268,7 +280,8 @@ async fn sync<K: ClientResource>(
     }
     let desired = resource.desired(&secrets).await?;
     let server = connect(&kc, &secrets).await?;
-    let uuid = server.find(&realm, &id).await?;
+    let found = server.find(&realm, &id).await?;
+    let uuid = found.as_ref().and_then(|found| found["uuid"].as_str());
 
     let version = desired.secret.as_ref().map(|s| s.version.as_str());
     let step = step_for(resource, uuid.is_some(), version);
@@ -281,7 +294,7 @@ async fn sync<K: ClientResource>(
             return Err(Error::Client(message));
         }
         // `uuid` is there: only a client that exists is kept.
-        Step::Keep => return Ok(Outcome::Synced(uuid.unwrap_or_default())),
+        Step::Keep => return Ok(Outcome::Synced(uuid.unwrap_or_default().into())),
         Step::Write {
             claim_first,
             release_if_refused,
@@ -291,7 +304,11 @@ async fn sync<K: ClientResource>(
         claim(api, resource, None).await?;
     }
     let secret = desired.secret.as_ref().map(|s| s.value.as_str());
-    match server.put(&realm, &id, &desired.body, secret).await {
+    let body = match &found {
+        Some(found) => K::over(desired.body, found),
+        None => desired.body,
+    };
+    match server.put(&realm, &id, &body, secret).await {
         Ok(uuid) => {
             claim(api, resource, Some(version)).await?;
             Ok(Outcome::Synced(uuid))
@@ -358,7 +375,7 @@ fn feature_enabled(kc: &Keycloak) -> bool {
             && features
                 .enabled
                 .iter()
-                .any(|f| f == FEATURE || f == "preview")
+                .any(|f| f == FEATURE || f == "client-admin-api" || f == "preview")
     })
 }
 
@@ -618,7 +635,8 @@ mod tests {
         );
     }
 
-    // Intent: the plan, feature `client-admin-api:v2` or `preview` is required.
+    // Intent: the plan, feature `client-admin-api:v2` or `preview` is required; the task's ask, the
+    // name without a version, which turns the API on in Keycloak too.
     #[test]
     fn the_feature_is_asked_for_by_name_or_by_preview() {
         let cases = [
@@ -626,6 +644,11 @@ mod tests {
             ("{features: {enabled: [token-exchange]}}", false),
             ("{features: {enabled: ['client-admin-api:v2']}}", true),
             ("{features: {enabled: [preview]}}", true),
+            ("{features: {enabled: [client-admin-api]}}", true),
+            (
+                "{features: {enabled: [client-admin-api], disabled: [client-admin-api]}}",
+                false,
+            ),
             (
                 "{features: {enabled: [preview], disabled: [client-admin-api]}}",
                 false,

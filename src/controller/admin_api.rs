@@ -99,14 +99,14 @@ impl AdminApi {
         Ok(api)
     }
 
-    /// Keycloak's identifier of the client, or `None` if there is no client. It asks by the ID's own
-    /// path, so that the server matches the ID as it does on a write.
-    pub(super) async fn find(&self, realm: &str, id: &str) -> Result<Option<String>, ApiError> {
+    /// The client as Keycloak has it, with its `uuid`, or `None` if there is no client. It asks by
+    /// the ID's own path, so that the server matches the ID as it does on a write.
+    pub(super) async fn find(&self, realm: &str, id: &str) -> Result<Option<Value>, ApiError> {
         match self
             .client(Method::GET, realm, id, String::new(), None)
             .await
         {
-            Ok(found) => uuid(&found).map(Some),
+            Ok(found) => uuid(&found).map(|_| Some(found)),
             Err(ApiError::Refused(StatusCode::NOT_FOUND, _)) => Ok(None),
             Err(error) => Err(error),
         }

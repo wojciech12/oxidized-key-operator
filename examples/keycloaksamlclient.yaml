@@ -1,0 +1,24 @@
+# The SAML client `demo-saml-app` in the realm `demo` of the `Keycloak` `example`, whose
+# `features.enabled` must list `client-admin-api:v2`. The README says which account the operator
+# signs in with.
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakSAMLClient
+metadata:
+  name: demo-saml-app
+spec:
+  keycloakCRName: example
+  realm: demo
+  client:
+    displayName: Demo SAML application
+    enabled: true
+    appUrl: https://saml.example.test
+    redirectUris:
+      - https://saml.example.test/acs
+    roles:
+      - reader
+    nameIdFormat: email
+    forceNameIdFormat: true
+    signDocuments: true
+    signAssertions: true
+    # Without the application's certificate Keycloak cannot check its requests.
+    clientSignatureRequired: false
