@@ -81,6 +81,7 @@ of() { client demo "$1" | jq -r "$2"; }
 secret_of() { admin GET "/demo/clients/$(of "$1" .id)/client-secret" | jq -r .value; }
 secret_is() { [ "$(secret_of "$1")" = "$2" ]; }
 exists() { [ -n "$(client demo "$1")" ]; }
+rolled_since() { [ "$(kubectl get statefulset example -o jsonpath='{.metadata.generation}')" != "$1" ]; }
 
 resource() { # NAME REALM [REDIRECT] [LOGIN_FLOW]
   cat <<YAML
@@ -235,14 +236,17 @@ found=$(client demo demo-app)
 [ -z "$found" ] || fail "the client outlived its resource"
 
 echo "feature off: the resource goes and its client stays"
+generation=$(kubectl get statefulset example -o jsonpath='{.metadata.generation}')
 kubectl patch keycloak example --type merge -p '{"spec":{"features":{"enabled":null}}}'
 kubectl delete keycloakoidcclient theirs --timeout=60s
-kubectl patch keycloak example --type merge -p '{"spec":{"features":{"enabled":["client-admin-api:v2"]}}}'
-sleep 10
-kubectl wait keycloak/example --for=condition=Ready --timeout=10m
+# The pod restarts without the feature, and the Keycloak can still read as Ready while it does. So
+# the StatefulSet is asked, once the operator has changed it.
+wait_for 120 rolled_since "$generation"
+kubectl rollout status statefulset/example --timeout=10m
 kill "$FORWARD" 2>/dev/null || true
 forward
-exists theirs || fail "the client was deleted with the feature off"
+found=$(client demo theirs)
+[ -n "$found" ] || fail "the client was deleted with the feature off"
 
 echo "no secret in a resource, the Keycloak or the operator's log"
 kubectl get keycloak -o yaml >>"$WORK/shown"
