@@ -1,5 +1,3 @@
-// Used by the loop of the client resources, which the next commits add.
-#![allow(dead_code)]
 //! The calls to one Keycloak: a sign-in at the realm `master`, then its Client Admin API v2.
 //! An error reaches the resource's status and the log, so it holds no URL and nothing secret.
 
@@ -297,5 +295,255 @@ impl ServerCertVerifier for Pinned {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hegel::TestCase;
+    use hegel::generators as gs;
+    use rustls::pki_types::pem::PemObject;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    // Intent: the plan, nothing secret in the status or the log, which get an error's text.
+    #[hegel::test(test_cases = 1000)]
+    fn an_error_answer_never_repeats_a_private_value(tc: TestCase) {
+        let secret = tc.draw(gs::text().min_size(1));
+        let around = tc.draw(gs::text().max_size(20));
+        // Past the part that is shown, too.
+        let padding = "x".repeat(tc.draw(gs::integers::<usize>().max_value(400)));
+        let held = format!("{padding}{around}{secret}{around}");
+        let answer = match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => held,
+            1 => json!({"error": "invalid", "error_description": held}).to_string(),
+            2 => json!({"violations": [{"field": {held: 1}}]}).to_string(),
+            // Every character escaped, as a JSON writer may.
+            _ => {
+                let escaped: String = held.encode_utf16().map(|c| format!("\\u{c:04x}")).collect();
+                format!("{{\"error\":\"{escaped}\"}}")
+            }
+        };
+        let mut private: Vec<String> = tc.draw(gs::vecs(gs::text()).max_size(3));
+        let at = tc.draw(gs::integers::<usize>().max_value(private.len()));
+        private.insert(at, secret);
+
+        let text = shown(&answer, private.iter().map(String::as_str));
+
+        assert_eq!(
+            text,
+            " (its text is left out, as it repeats a private value)"
+        );
+    }
+
+    // Intent: the plan, an error says what Keycloak answered, cut short.
+    #[hegel::test(test_cases = 500)]
+    fn an_error_answer_without_a_private_value_is_shown(tc: TestCase) {
+        let padding = "é".repeat(tc.draw(gs::integers::<usize>().max_value(400)));
+        let said = format!("{padding}{}", tc.draw(gs::text()));
+        let answer = if tc.draw(gs::booleans()) {
+            json!({ "error": said }).to_string()
+        } else {
+            said
+        };
+        tc.assume(!answer.contains("S3CRET"));
+        let decoded: Value = serde_json::from_str(&answer).unwrap_or_default();
+        tc.assume(!decoded.to_string().contains("S3CRET"));
+
+        let text = shown(&answer, ["S3CRET", ""].into_iter());
+
+        let start: String = answer.chars().take(300).collect();
+        let expected = if answer.is_empty() {
+            String::new()
+        } else {
+            format!(": {start}")
+        };
+        assert_eq!(text, expected);
+    }
+
+    // Intent: the plan, realm names are printable ASCII and reach Keycloak as one path segment.
+    #[hegel::test(test_cases = 1000)]
+    fn a_realm_name_stays_one_segment(tc: TestCase) {
+        let realm = tc.draw(gs::from_regex("[ -~]{1,255}").fullmatch(true));
+        // The CRD refuses the dot segments.
+        tc.assume(realm != "." && realm != "..");
+
+        let encoded = segment(&realm);
+
+        let mut bytes = encoded.bytes();
+        let mut decoded = Vec::new();
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let hex = [bytes.next().unwrap(), bytes.next().unwrap()];
+                let hex = std::str::from_utf8(&hex).unwrap();
+                decoded.push(u8::from_str_radix(hex, 16).unwrap());
+            } else {
+                // Nothing that ends the segment, and no `+`, which is no space in a path.
+                assert!(byte.is_ascii_alphanumeric() || b"*-._".contains(&byte));
+                decoded.push(byte);
+            }
+        }
+        assert_eq!(String::from_utf8(decoded).unwrap(), realm);
+    }
+
+    // Intent: the plan, only the exact first certificate of `tls.crt` is trusted, whatever another
+    // one names.
+    #[test]
+    fn only_the_pinned_certificate_is_trusted() {
+        let read = |pem: &str| CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+        let pinned = Pinned {
+            certificate: read(include_str!("testdata/keycloak.crt")),
+            provider: provider(),
+        };
+        let trusts = |certificate: &CertificateDer<'_>| {
+            let name = ServerName::try_from("keycloak.example.test").unwrap();
+            pinned
+                .verify_server_cert(certificate, &[], &name, &[], UnixTime::now())
+                .is_ok()
+        };
+
+        assert!(trusts(&read(include_str!("testdata/keycloak.crt"))));
+        assert!(!trusts(&read(include_str!("testdata/other.crt"))));
+    }
+
+    /// Whether the headers and the body they announce have arrived.
+    fn whole(request: &str) -> bool {
+        request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+            let length = head.lines().find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")?
+                    .trim()
+                    .parse()
+                    .ok()
+            });
+            body.len() >= length.unwrap_or(0)
+        })
+    }
+
+    /// A stand-in Keycloak: gives `answers` in turn, one to a connection, and returns the request
+    /// lines it got.
+    async fn stand_in(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                // All of it: closing with bytes unread would reset the connection.
+                let mut request = String::new();
+                while !whole(&request) {
+                    let mut part = [0; 1024];
+                    let read = stream.read(&mut part).await.unwrap();
+                    assert!(read > 0, "the request ended early: {request}");
+                    request.push_str(&String::from_utf8_lossy(&part[..read]));
+                }
+                lines.push(request.lines().next().unwrap_or_default().to_owned());
+                let answer = format!(
+                    "HTTP/1.1 {status} x\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+            lines
+        });
+        (url, server)
+    }
+
+    // Intent: the plan, a claim goes back only when the server refused the write: after a server
+    // error the client may be there, and stays the resource's own.
+    #[test]
+    fn only_a_client_error_says_that_nothing_was_done() {
+        let refused = |status| ApiError::Refused(status, String::new()).refused();
+        assert!(refused(StatusCode::BAD_REQUEST));
+        assert!(refused(StatusCode::FORBIDDEN));
+        assert!(!refused(StatusCode::INTERNAL_SERVER_ERROR));
+        assert!(!refused(StatusCode::GATEWAY_TIMEOUT));
+        assert!(!ApiError::Failed("Keycloak did not answer in time".into()).refused());
+    }
+
+    // Intent: the plan, no secret in an error: neither the account's, nor the token, nor the client
+    // secret that was sent.
+    #[tokio::test]
+    async fn an_echoed_secret_is_left_out() {
+        let (url, server) = stand_in(vec![
+            (200, r#"{"access_token":"token-1"}"#),
+            (400, r#"{"error":"bad secret client-s3cret"}"#),
+            (400, r#"{"error":"bad password account-password"}"#),
+            (401, r#"{"error":"bad token token-1"}"#),
+        ])
+        .await;
+        let api = AdminApi::sign_in(url, None, "operator", "account-password", Vec::new())
+            .await
+            .unwrap();
+        let mut errors = Vec::new();
+        let body = json!({});
+        let put = api.put("demo", "demo-app", &body, Some("client-s3cret"));
+        errors.push(put.await.unwrap_err().to_string());
+        errors.push(api.find("demo", "demo-app").await.unwrap_err().to_string());
+        errors.push(
+            api.delete("demo", "demo-app")
+                .await
+                .unwrap_err()
+                .to_string(),
+        );
+
+        let left_out = " (its text is left out, as it repeats a private value)";
+        assert_eq!(
+            errors,
+            ["400 Bad Request", "400 Bad Request", "401 Unauthorized"]
+                .map(|status| format!("Keycloak answered {status}{left_out}"))
+        );
+        server.await.unwrap();
+    }
+
+    // Intent: the plan, look the client up by its own path; 404 is no client and a done deletion;
+    // any other refusal is an error. An answer without `uuid` is not "no client".
+    #[tokio::test]
+    async fn only_404_means_there_is_no_client() {
+        let (url, server) = stand_in(vec![
+            (200, r#"{"access_token":"token-1"}"#),
+            (404, r#"{"error":"Could not find client"}"#),
+            (200, r#"{"clientId":"demo-app"}"#),
+            (200, r#"{"uuid":"6f1c"}"#),
+            (404, r#"{"error":"Could not find client"}"#),
+            (403, r#"{"error":"HTTP 403 Forbidden"}"#),
+            (403, r#"{"error":"HTTP 403 Forbidden"}"#),
+        ])
+        .await;
+        let api = AdminApi::sign_in(url, None, "operator", "account-password", Vec::new())
+            .await
+            .unwrap();
+
+        assert_eq!(api.find("my realm", "demo-app").await.unwrap(), None);
+        let no_uuid = api.find("demo", "demo-app").await.unwrap_err();
+        assert_eq!(no_uuid.to_string(), "Keycloak's answer has no uuid");
+        let saved = api.put("demo", "demo-app", &json!({}), None).await;
+        assert_eq!(saved.unwrap(), "6f1c");
+        api.delete("demo", "demo-app").await.unwrap();
+        let refused = api.delete("demo", "demo-app").await.unwrap_err();
+        assert!(refused.refused());
+        assert_eq!(
+            refused.to_string(),
+            r#"Keycloak answered 403 Forbidden: {"error":"HTTP 403 Forbidden"}"#
+        );
+
+        // A client the account may not see is not "no client".
+        assert!(api.find("demo", "demo-app").await.is_err());
+
+        let lines = server.await.unwrap();
+        assert_eq!(
+            lines[1],
+            "GET /admin/api/my%20realm/clients/v2/demo-app HTTP/1.1"
+        );
+        assert_eq!(lines[3], "PUT /admin/api/demo/clients/v2/demo-app HTTP/1.1");
+        assert_eq!(
+            lines[5],
+            "DELETE /admin/api/demo/clients/v2/demo-app HTTP/1.1"
+        );
     }
 }
