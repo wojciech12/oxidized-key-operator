@@ -267,7 +267,7 @@ done_writing keycloaksamlclient/wiki
 echo "saml: a change keeps the server's unset single values and empties an unset list"
 saml bare demo "redirectUris: ['$REDIRECT'], roles: [reader]" | kubectl apply -f -
 done_writing keycloaksamlclient/bare
-# What Keycloak gave: its defaults and a certificate and key that it made.
+# What Keycloak gave: its defaults and a certificate that it made.
 given=$(of bare '.attributes' | jq -cS .)
 jq -e '."saml.client.signature" == "true" and ."saml.server.signature" == "true"
   and (."saml.signing.certificate" | length > 0)' <<<"$given" >/dev/null || fail "the defaults are: $given"
@@ -276,6 +276,13 @@ done_writing keycloaksamlclient/bare
 [ "$(of bare .description)" = Bare ] || fail "the change is not there"
 [ "$(of bare '.attributes' | jq -cS .)" = "$given" ] || fail "the change lost values: $(of bare .attributes)"
 [ "$(of bare '.redirectUris | length')" = 0 ] || fail "the unset list is not empty"
+
+echo "saml: a signing certificate of the resource replaces the one Keycloak made"
+certificate=$(grep -v -- ----- "$WORK/tls.crt" | tr -d '\n')
+saml bare demo "signingCertificate: '$certificate'" | kubectl apply -f -
+done_writing keycloaksamlclient/bare
+[ "$(of bare '.attributes."saml.signing.certificate"')" = "$certificate" ] \
+  || fail "the certificate is not there: $(of bare .attributes)"
 
 echo "saml: someone else's client is refused until asked; the other protocol's stays"
 admin POST /demo/clients '{"clientId":"their-saml","protocol":"saml","description":"made by hand"}'

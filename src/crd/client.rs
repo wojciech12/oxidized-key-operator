@@ -1,5 +1,5 @@
 //! The client resources, with the fields of the upstream CRDs without their two timestamps. A field
-//! that is not set is left out of what Keycloak gets, which then takes its own default.
+//! that is not set is left out of a new client, which then takes Keycloak's default.
 
 use k8s_openapi::api::core::v1::SecretKeySelector;
 use kube::CustomResource;

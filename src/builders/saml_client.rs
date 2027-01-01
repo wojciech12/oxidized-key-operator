@@ -15,8 +15,9 @@ pub fn build_saml_client(id: &str, client: &SamlClient) -> Value {
 }
 
 /// Adds to `body` the single values of `found`, the client that Keycloak has, which `body` does not
-/// set. A write is the whole client: without them Keycloak would take its defaults again and make
-/// another signing certificate. A list is not kept: one that the resource does not set is emptied.
+/// set. A write is the whole client, and Keycloak applies its SAML defaults only when it makes one:
+/// without them it would drop the signing certificate and the signing settings, and stop requiring
+/// signed requests. A list is not kept: one that the resource does not set is emptied.
 pub fn keep_unset(mut body: Value, found: &Value) -> Value {
     // A client of another protocol can hold a secret, and Keycloak refuses the change anyway.
     if found["protocol"] != body["protocol"] {
