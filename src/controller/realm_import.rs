@@ -104,7 +104,7 @@ async fn advance(import: &KeycloakRealmImport, client: &Client) -> Result<Progre
 }
 
 /// Whether the `Keycloak` is `Ready` as it is now asked for, not as an older generation was.
-fn ready(kc: &Keycloak) -> bool {
+pub(super) fn ready(kc: &Keycloak) -> bool {
     kc.status.as_ref().is_some_and(|status| {
         status.observed_generation == kc.metadata.generation
             && found(&status.conditions, "Ready")

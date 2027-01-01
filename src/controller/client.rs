@@ -1,0 +1,274 @@
+// Used by the loop, which the next commit adds.
+#![allow(dead_code, unused_imports)]
+//! The live loop of a client resource: one client in one realm, written through Keycloak's Client
+//! Admin API. The resource's finalizer marks that its client is this resource's own.
+
+use std::fmt::Debug;
+use std::future::Future;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use k8s_openapi::NamespaceResourceScope;
+use k8s_openapi::api::core::v1::{EnvVar, Secret, SecretKeySelector};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use k8s_openapi::jiff::Timestamp;
+use kube::api::{Api, Patch, PatchParams};
+use kube::runtime::controller::{Action, Controller};
+use kube::runtime::{Predicate, WatchStreamExt, predicates, reflector, watcher};
+use kube::{Client, Resource, ResourceExt};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::admin_api::AdminApi;
+use super::{Context, Error, REQUEUE, RETRY, condition, found, paused, realm_import};
+use crate::crd::client::ClientStatus;
+use crate::crd::{ConditionStatus, Keycloak};
+use crate::options::build_env;
+
+const TAKE_OVER: &str = "operator.keycloak.org/take-over";
+/// The `resourceVersion` of the client secret's Secret at the last write. It changes with the Secret
+/// and, unlike a hash, says nothing about its value.
+const SECRET_VERSION: &str = "operator.keycloak.org/client-secret-version";
+const KIND_LABEL: &str = "operator.keycloak.org/kind";
+const FEATURE: &str = "client-admin-api:v2";
+
+/// What differs between the kinds of client resources.
+pub(super) trait ClientResource:
+    Resource<DynamicType = (), Scope = NamespaceResourceScope>
+    + Clone
+    + Debug
+    + DeserializeOwned
+    + Send
+    + Sync
+    + 'static
+{
+    /// Upstream's, so that a resource of the official operator keeps its mark.
+    const FINALIZER: &'static str;
+    /// The names of the `Keycloak` and of the realm.
+    fn target(&self) -> (&str, &str);
+    fn client_status(&self) -> Option<&ClientStatus>;
+    /// What to write to Keycloak.
+    fn desired(&self, secrets: &Api<Secret>)
+    -> impl Future<Output = Result<Desired, Error>> + Send;
+}
+
+pub(super) struct Desired {
+    pub(super) body: Value,
+    /// The client secret within `body`.
+    pub(super) secret: Option<ClientSecret>,
+}
+
+pub(super) struct ClientSecret {
+    pub(super) value: String,
+    /// The `resourceVersion` of its Secret.
+    pub(super) version: String,
+}
+
+/// What a pass does with the client, by what Keycloak and the resource have.
+#[derive(Debug, PartialEq)]
+pub(super) enum Step {
+    /// Someone else's client: left alone.
+    Refuse,
+    /// Written before, and neither the resource nor its secret changed since: a change made by hand
+    /// in Keycloak stays.
+    Keep,
+    Write {
+        /// The finalizer goes on first, so that a crash never leaves a client that the resource made
+        /// and does not own. One that is there is claimed only once written: a claim left by a
+        /// failed write would let the resource overwrite and delete someone else's.
+        claim_first: bool,
+        /// Nothing of this resource is in Keycloak, so a refused write gives the claim back.
+        release_if_refused: bool,
+    },
+}
+
+/// `exists`: Keycloak has the client. `owned`: the resource has its finalizer. `written`: some
+/// generation was written. `current`: the generation and secret written are those asked for now.
+pub(super) fn next_step(
+    exists: bool,
+    owned: bool,
+    take_over: bool,
+    written: bool,
+    current: bool,
+) -> Step {
+    if exists && !owned && !take_over {
+        Step::Refuse
+    } else if exists && owned && current {
+        Step::Keep
+    } else {
+        Step::Write {
+            claim_first: !exists && !owned,
+            release_if_refused: !exists && (!owned || !written),
+        }
+    }
+}
+
+fn deleted<K: ClientResource>(resource: &K) -> bool {
+    resource.meta().deletion_timestamp.is_some()
+}
+
+fn owned<K: ClientResource>(resource: &K) -> bool {
+    resource.finalizers().iter().any(|f| f == K::FINALIZER)
+}
+
+/// Adds the finalizer and, once the client is written, records the version of its secret.
+async fn claim<K: ClientResource>(
+    api: &Api<K>,
+    resource: &mut K,
+    version: Option<Option<&str>>,
+) -> Result<(), kube::Error> {
+    let recorded = resource.annotations().get(SECRET_VERSION);
+    let recorded = recorded.map(String::as_str);
+    if owned(resource) && version.is_none_or(|version| version == recorded) {
+        return Ok(());
+    }
+    let mut finalizers = resource.finalizers().to_vec();
+    if !owned(resource) {
+        finalizers.push(K::FINALIZER.into());
+    }
+    let mut metadata = json!({ "finalizers": finalizers });
+    if let Some(version) = version {
+        // `null` removes the annotation.
+        metadata["annotations"] = json!({ SECRET_VERSION: version });
+    }
+    patch_metadata(api, resource, metadata).await
+}
+
+/// Lets the API server delete the resource.
+async fn release<K: ClientResource>(api: &Api<K>, resource: &mut K) -> Result<(), kube::Error> {
+    let mut finalizers = resource.finalizers().to_vec();
+    finalizers.retain(|f| f != K::FINALIZER);
+    patch_metadata(api, resource, json!({ "finalizers": finalizers })).await
+}
+
+/// Fails if the resource changed since it was read, as a merge patch replaces the whole list of
+/// finalizers.
+async fn patch_metadata<K: ClientResource>(
+    api: &Api<K>,
+    resource: &mut K,
+    mut metadata: Value,
+) -> Result<(), kube::Error> {
+    metadata["resourceVersion"] = json!(resource.resource_version());
+    let patch = Patch::Merge(json!({ "metadata": metadata }));
+    *resource = api
+        .patch(&resource.name_any(), &PatchParams::default(), &patch)
+        .await?;
+    Ok(())
+}
+
+fn feature_enabled(kc: &Keycloak) -> bool {
+    kc.spec.features.as_ref().is_some_and(|features| {
+        !features.disabled.iter().any(|f| f == FEATURE)
+            && features
+                .enabled
+                .iter()
+                .any(|f| f == FEATURE || f == "preview")
+    })
+}
+
+/// Signs in through the `Keycloak`'s own Service, once the server is ready and no update rolls out:
+/// an old pod can lack the feature, and its 404 would read as a deleted client.
+async fn connect(kc: &Keycloak, secrets: &Api<Secret>) -> Result<AdminApi, Error> {
+    let name = kc.name_any();
+    let rolling = kc.status.as_ref().is_some_and(|status| {
+        found(&status.conditions, "RollingUpdate")
+            .is_some_and(|c| c.status == ConditionStatus::True)
+    });
+    if !realm_import::ready(kc) || rolling {
+        return Err(Error::Client(format!(
+            "waiting for Keycloak {name} to be Ready"
+        )));
+    }
+    let namespace = kc.namespace().unwrap_or_default();
+    let (mut path, mut private) = (String::new(), Vec::new());
+    let option = build_env(&kc.spec, [], [])?
+        .into_iter()
+        .find(|env| env.name == "KC_HTTP_RELATIVE_PATH");
+    if let Some(EnvVar {
+        value, value_from, ..
+    }) = option
+    {
+        match value_from.and_then(|from| from.secret_key_ref) {
+            Some(key) => {
+                path = secret_text(secrets, &key.name, &key.key).await?;
+                private.push(path.trim_matches('/').to_owned());
+            }
+            // A ConfigMap or a field of the pod, which is not read here.
+            None if value.is_none() => {
+                let message = "http-relative-path needs a value or a Secret".into();
+                return Err(Error::Client(message));
+            }
+            None => path = value.unwrap_or_default(),
+        }
+    }
+    let tls = kc.spec.http.as_ref().and_then(|h| h.tls_secret.as_deref());
+    let tls = tls.filter(|secret| !secret.is_empty());
+    let (scheme, port, certificate) = match tls {
+        Some(secret) => {
+            let pem = secret_text(secrets, secret, "tls.crt").await?;
+            let certificate = CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|_| {
+                Error::Client(format!(
+                    "the Secret {secret} holds no certificate in tls.crt"
+                ))
+            })?;
+            ("https", 8443, Some(certificate))
+        }
+        None => ("http", 8080, None),
+    };
+    let path = path.trim_matches('/');
+    let slash = if path.is_empty() { "" } else { "/" };
+    let url = format!("{scheme}://{name}-service.{namespace}.svc:{port}{slash}{path}");
+
+    let account = format!("{name}-admin");
+    let client_id = secret_text(secrets, &account, "client-id").await?;
+    let client_secret = secret_text(secrets, &account, "client-secret").await?;
+    let server = AdminApi::sign_in(url, certificate, &client_id, &client_secret, private).await?;
+    Ok(server)
+}
+
+/// A key that the Secret must have.
+async fn secret_text(secrets: &Api<Secret>, name: &str, key: &str) -> Result<String, Error> {
+    let secret = secrets.get_opt(name).await?;
+    let secret = secret.ok_or_else(|| Error::Missing("Secret", name.into()))?;
+    text(secret, key)?.ok_or_else(|| Error::Client(format!("the Secret {name} has no key {key}")))
+}
+
+fn text(mut secret: Secret, key: &str) -> Result<Option<String>, Error> {
+    let name = secret.name_any();
+    let Some(data) = secret.data.as_mut().and_then(|data| data.remove(key)) else {
+        return Ok(None);
+    };
+    // Other bytes would be replaced, and another value used.
+    let text = String::from_utf8(data.0)
+        .map_err(|_| Error::Client(format!("the Secret {name} key {key} is not UTF-8 text")))?;
+    Ok(Some(text))
+}
+
+/// The value of a Secret that a client resource names. The Secret must carry the kind's label, so
+/// that a resource cannot send another Secret of the namespace to Keycloak.
+pub(super) async fn client_secret(
+    secrets: &Api<Secret>,
+    kind: &str,
+    selector: &SecretKeySelector,
+) -> Result<Option<ClientSecret>, Error> {
+    let name = &selector.name;
+    let secret = secrets.get_opt(name).await?;
+    let labeled = secret.filter(|s| s.labels().get(KIND_LABEL).is_some_and(|v| v == kind));
+    let missing = match labeled {
+        Some(secret) => {
+            let version = secret.resource_version().unwrap_or_default();
+            match text(secret, &selector.key)? {
+                Some(value) => return Ok(Some(ClientSecret { value, version })),
+                None => format!("the Secret {name} has no key {}", selector.key),
+            }
+        }
+        None => format!("there is no Secret {name} with the label {KIND_LABEL}: {kind}"),
+    };
+    if selector.optional == Some(true) {
+        Ok(None)
+    } else {
+        Err(Error::Client(missing))
+    }
+}
