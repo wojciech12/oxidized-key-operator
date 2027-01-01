@@ -1,4 +1,4 @@
-# hack/kind/keycloak.yaml and hack/kind/realm.yaml.
+# hack/kind/keycloak.yaml without its features, and hack/kind/realm.yaml.
 apiVersion: k8s.keycloak.org/v2beta1
 kind: Keycloak
 metadata: {name: example, namespace: identity}

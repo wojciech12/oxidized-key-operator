@@ -1,5 +1,8 @@
 //! The live loop: writes the objects of each `Keycloak` in one namespace and reports how they are.
 
+mod admin_api;
+mod client;
+mod oidc_client;
 mod realm_import;
 
 use std::collections::BTreeMap;
@@ -26,12 +29,14 @@ use crate::builders::{
     Hashes, MIGRATING, RECREATE, UPDATE_REASON, build_admin_secret, build_hash_key, build_ingress,
     build_network_policy, build_services, build_statefulset, config_map_hash, secret_hash,
 };
+use crate::crd::client::KeycloakOIDCClient;
 use crate::crd::{Condition, ConditionStatus, Keycloak, KeycloakStatus};
 use crate::options::ConfigError;
 
 const PAUSE: &str = "operator.keycloak.org/pause";
 const FIELD_MANAGER: &str = "oxidized-key-operator";
-/// Upstream's poll interval. No Secret is watched, so this is also how late a change is noticed.
+/// Upstream's poll interval, of the client resources too. No Secret is watched, so this is also how
+/// late a change is noticed.
 const REQUEUE: Duration = Duration::from_secs(60);
 /// Upstream's retry interval, while a `Keycloak` is not ready, has an error or rolls out an update.
 const RETRY: Duration = Duration::from_secs(10);
@@ -44,6 +49,11 @@ enum Error {
     Kube(#[from] kube::Error),
     #[error("missing {0} {1}")]
     Missing(&'static str, String),
+    #[error(transparent)]
+    Keycloak(#[from] admin_api::ApiError),
+    /// Why a client resource cannot be written.
+    #[error("{0}")]
+    Client(String),
 }
 
 /// The API server's own sentence. The error's `Display` adds its whole `Status` object, too long for
@@ -61,7 +71,11 @@ struct Context {
 
 /// Runs until the process is told to stop.
 pub async fn run(client: Client) {
-    tokio::join!(run_keycloaks(client.clone()), realm_import::run(client));
+    tokio::join!(
+        run_keycloaks(client.clone()),
+        realm_import::run(client.clone()),
+        client::run::<KeycloakOIDCClient>(client),
+    );
 }
 
 async fn run_keycloaks(client: Client) {

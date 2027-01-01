@@ -1,5 +1,8 @@
-//! The `Keycloak` resource, limited to the fields this operator supports.
-//! Field names follow the upstream CRD of the release in `hack/upstream-watch/release`.
+//! The `Keycloak` and realm import resources, limited to the fields this operator supports, and in
+//! `client` the client resources. Field names follow the upstream CRDs of the release in
+//! `hack/upstream-watch/release`.
+
+pub mod client;
 
 use std::collections::BTreeMap;
 

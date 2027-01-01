@@ -40,3 +40,11 @@ operator/src/main/java/org/keycloak/operator/crds/v2beta1/deployment/KeycloakSta
 operator/src/main/java/org/keycloak/operator/crds/v2beta1/realmimport/KeycloakRealmImportStatusBuilder.java controller
 operator/src/main/java/org/keycloak/operator/update/impl/BaseUpdateLogic.java controller
 operator/src/main/java/org/keycloak/operator/update/impl/RecreateOnImageChangeUpdateLogic.java controller
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakClientSpec.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakClientStatus.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakClientStatusCondition.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakOIDCClient.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakOIDCClientRepresentation.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakOIDCClientSpec.java crd
+operator/src/main/java/org/keycloak/operator/controllers/KeycloakClientBaseController.java controller
+operator/src/main/java/org/keycloak/operator/controllers/KeycloakOIDCClientController.java controller

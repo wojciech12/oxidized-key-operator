@@ -1,0 +1,29 @@
+# The client `demo-app` in the realm `demo` of the `Keycloak` `example`, whose `features.enabled`
+# must list `client-admin-api:v2`. The README says which account the operator signs in with. The
+# client secret comes from a labeled Secret:
+#   kubectl create secret generic demo-app-client --from-literal=client-secret=...
+#   kubectl label secret demo-app-client operator.keycloak.org/kind=KeycloakOIDCClient
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: demo-app
+spec:
+  keycloakCRName: example
+  realm: demo
+  client:
+    displayName: Demo application
+    enabled: true
+    appUrl: https://app.example.test
+    redirectUris:
+      - https://app.example.test/callback
+    webOrigins:
+      - https://app.example.test
+    loginFlows:
+      - STANDARD
+    roles:
+      - reader
+    auth:
+      method: client-secret
+      secretRef:
+        name: demo-app-client
+        key: client-secret

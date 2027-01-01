@@ -45,9 +45,15 @@ ready_replicas_is() { [ "$(kubectl get statefulset example -o jsonpath='{.status
 is_ready() { cond_is Ready True && ready_replicas_is 2; }
 pod_uids() { kubectl get pods -l "$SEL" -o jsonpath='{.items[*].metadata.uid}' | tr ' ' '\n' | sort; }
 # Set by the caller: the UIDs of the pods that must all be replaced.
-replaced() { [ -z "$(comm -12 <(echo "$old") <(pod_uids))" ]; }
+replaced() {
+  local now
+  now=$(pod_uids) && [ -z "$(comm -12 <(echo "$old") <(echo "$now"))" ]
+}
 restarted() { [ "$(kubectl get pods -l "$SEL" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sort -n | tail -1)" -ge 1 ]; }
-ingress_gone() { ! kubectl get ingress example-ingress >/dev/null 2>&1; }
+ingress_gone() {
+  local found
+  found=$(kubectl get ingress example-ingress --ignore-not-found -o name) && [ -z "$found" ]
+}
 # changes_without_mixing IMAGE: samples the pods until they all run IMAGE and are ready, and fails if
 # two images are ever there at once.
 changes_without_mixing() {
@@ -111,8 +117,9 @@ echo "watched Secrets: the right guess of every password cannot be told from the
 sha() { sha256sum | cut -d' ' -f1; }
 data_sha() { kubectl get secret "$1" -o json | jq -cjS .data | sha; }
 # What version 0.1.0 published, which anyone who reads pods could compute for each guess.
-guess=$(printf '{"example-initial-admin":"%s","keycloak-db":"%s"}' \
-  "$(data_sha example-initial-admin)" "$(data_sha keycloak-db)" | sha)
+admin_sha=$(data_sha example-initial-admin)
+db_sha=$(data_sha keycloak-db)
+guess=$(printf '{"example-initial-admin":"%s","keycloak-db":"%s"}' "$admin_sha" "$db_sha" | sha)
 published=$(kubectl get statefulset example \
   -o jsonpath='{.spec.template.metadata.annotations.operator\.keycloak\.org/watched-secret-hash}')
 [ -n "$published" ] || fail "no hash is published, so a changed Secret would restart nothing"
