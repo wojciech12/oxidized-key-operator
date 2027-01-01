@@ -7,6 +7,7 @@
 **In scope**
 - A `Keycloak` resource (`k8s.keycloak.org/v2beta1`) with the thirteen fields in section 3.
 - A `KeycloakRealmImport` resource, with placeholders that keep realm secrets in Kubernetes Secrets.
+- The client resources (`k8s.keycloak.org/v2alpha1`), written through Keycloak's preview Client Admin API v2; see the README.
 - Reconciling the admin Secret, Services, StatefulSet, Ingress, NetworkPolicy and the import Job. The operator runs in the cluster under its own ServiceAccount.
 - Safe updates: an image change stops the old pods before the new ones start; a changed referenced Secret or ConfigMap rolls the pods, and a changed cache file stops them all first.
 - A comparison with recorded output of the official operator.
@@ -14,7 +15,6 @@
 **Out of scope (not planned as steps)**
 - The other eighteen of the 31 spec fields of the upstream 26.8.4 `Keycloak` resource, including `proxy` and `version` `v2alpha1`.
 - ServiceMonitor, the update Job, and taking over servers that the official operator runs.
-- The `v2alpha1` OIDC and SAML client resources.
 - OpenTelemetry, Prometheus metrics and Grafana dashboards.
 - Leader election, Helm and OLM packaging, and more than one replica.
 - A daily upstream check.
@@ -24,14 +24,13 @@
 
 ## 2. Accepted cuts
 
-All six cuts from the review are accepted. Each one's loss is stated here.
+All five cuts are accepted. Each one's loss is stated here.
 
 1. **One crate instead of four.** Loss: the compiler no longer keeps I/O out of the builders. Rule 7 replaces that guarantee with a review rule.
 2. **Plain structured logs instead of OpenTelemetry, eight metrics, Grafana and `kc-telemetry`.** Loss: trace waterfalls, alerts, a probe for a hung process, and the `axum` and `tower` lessons.
 3. **Upstream check at each Keycloak release, not daily.** Loss: early notice of upstream changes. The operator's code changed 8 times in the last 90 days.
 4. **One replica and plain manifests, without leader election, Helm or OLM.** Loss: a standby operator. Keycloak keeps running while the operator restarts. The official operator also runs one replica.
-5. **No `v2alpha1` client resources.** Loss: OIDC and SAML clients declared in Kubernetes. That API is alpha and needs a server feature switched on.
-6. **Comparison with recorded output of the official operator, not a live Java process.** Loss: random combinations compared with Java. Property tests on our own code stay.
+5. **Comparison with recorded output of the official operator, not a live Java process.** Loss: random combinations compared with Java. Property tests on our own code stay.
 
 ## 3. Supported Keycloak fields
 
