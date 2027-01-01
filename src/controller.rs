@@ -35,7 +35,8 @@ use crate::options::ConfigError;
 
 const PAUSE: &str = "operator.keycloak.org/pause";
 const FIELD_MANAGER: &str = "oxidized-key-operator";
-/// Upstream's poll interval, of the client resources too. No Secret is watched, so this is also how late a change is noticed.
+/// Upstream's poll interval, of the client resources too. No Secret is watched, so this is also how
+/// late a change is noticed.
 const REQUEUE: Duration = Duration::from_secs(60);
 /// Upstream's retry interval, while a `Keycloak` is not ready, has an error or rolls out an update.
 const RETRY: Duration = Duration::from_secs(10);
