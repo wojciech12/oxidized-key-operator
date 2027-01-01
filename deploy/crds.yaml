@@ -420,3 +420,173 @@ spec:
     storage: true
     subresources:
       status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: keycloakoidcclients.k8s.keycloak.org
+spec:
+  group: k8s.keycloak.org
+  names:
+    kind: KeycloakOIDCClient
+    plural: keycloakoidcclients
+    singular: keycloakoidcclient
+  scope: Namespaced
+  versions:
+  - name: v2alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for KeycloakOIDCClientSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              client:
+                description: The client, whose ID is the resource's name.
+                properties:
+                  appUrl:
+                    nullable: true
+                    type: string
+                  auth:
+                    nullable: true
+                    properties:
+                      certificate:
+                        nullable: true
+                        type: string
+                      method:
+                        nullable: true
+                        type: string
+                      secretRef:
+                        description: "The client secret, from a Secret labeled `operator.keycloak.org/kind: KeycloakOIDCClient`."
+                        nullable: true
+                        properties:
+                          key:
+                            description: The key of the secret to select from.  Must be a valid secret key.
+                            type: string
+                          name:
+                            description: "Name of the referent. This field is effectively required, but due to backwards compatibility is allowed to be empty. Instances of this type with an empty value here are almost certainly wrong. More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names"
+                            type: string
+                          optional:
+                            description: Specify whether the Secret or its key must be defined
+                            type: boolean
+                        required:
+                        - key
+                        - name
+                        type: object
+                    type: object
+                  description:
+                    nullable: true
+                    type: string
+                  displayName:
+                    nullable: true
+                    type: string
+                  enabled:
+                    description: A client is disabled unless this is true.
+                    nullable: true
+                    type: boolean
+                  loginFlows:
+                    items:
+                      enum:
+                      - CIBA
+                      - DEVICE
+                      - DIRECT_GRANT
+                      - IMPLICIT
+                      - SERVICE_ACCOUNT
+                      - STANDARD
+                      - TOKEN_EXCHANGE
+                      type: string
+                    type: array
+                  redirectUris:
+                    items:
+                      type: string
+                    type: array
+                  roles:
+                    items:
+                      type: string
+                    type: array
+                  serviceAccountRoles:
+                    items:
+                      type: string
+                    type: array
+                  webOrigins:
+                    items:
+                      type: string
+                    type: array
+                type: object
+              keycloakCRName:
+                description: The `Keycloak`, in the same namespace, that gets the client.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: keycloakCRName is immutable
+                  rule: self == oldSelf
+              realm:
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: realm is immutable
+                  rule: self == oldSelf
+                - message: realm must be printable ASCII
+                  rule: self.matches('^[ -~]*$')
+                - message: realm master is not allowed
+                  rule: "!self.matches('(?i)^master *$')"
+                - message: realm cannot be . or ..
+                  rule: self != '.' && self != '..'
+            required:
+            - client
+            - keycloakCRName
+            - realm
+            type: object
+          status:
+            description: The status of a client resource of either kind.
+            nullable: true
+            properties:
+              conditions:
+                default: []
+                items:
+                  properties:
+                    lastTransitionTime:
+                      description: >-
+                        Time is a wrapper around time.Time which supports correct marshaling to YAML
+                        and JSON.  Wrappers are provided for many of the factory methods that the time
+                        package offers.
+                      format: date-time
+                      nullable: true
+                      type: string
+                    message:
+                      default: ""
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                description: The generation last written to Keycloak.
+                format: int64
+                nullable: true
+                type: integer
+              uuid:
+                description: Keycloak's own identifier of the client.
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: KeycloakOIDCClient
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name is the ID of a client built into Keycloak
+          rule: "!(self.metadata.name in ['account', 'account-console', 'admin-cli', 'broker', 'realm-management', 'security-admin-console', 'admin-permissions', '_system'])"
+    served: true
+    storage: true
+    subresources:
+      status: {}
