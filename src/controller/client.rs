@@ -1,5 +1,3 @@
-// Used by the loop, which the next commit adds.
-#![allow(dead_code, unused_imports)]
 //! The live loop of a client resource: one client in one realm, written through Keycloak's Client
 //! Admin API. The resource's finalizer marks that its client is this resource's own.
 
@@ -105,12 +103,206 @@ pub(super) fn next_step(
     }
 }
 
+/// The step for a resource as it is. `version` is that of the client secret's Secret now.
+fn step_for<K: ClientResource>(resource: &K, exists: bool, version: Option<&str>) -> Step {
+    let observed = resource.client_status().and_then(|s| s.observed_generation);
+    let recorded = resource.annotations().get(SECRET_VERSION);
+    let take_over = resource.annotations().get(TAKE_OVER);
+    next_step(
+        exists,
+        owned(resource),
+        take_over.is_some_and(|value| value.eq_ignore_ascii_case("true")),
+        observed.is_some(),
+        observed == resource.meta().generation && recorded.map(String::as_str) == version,
+    )
+}
+
+pub(super) async fn run<K: ClientResource>(client: Client) {
+    let resources = Api::<K>::namespaced(client.clone(), client.default_namespace());
+    let (reader, writer) = reflector::store();
+    // Only a new generation or annotation starts a pass. The loop's own writes of the status and the
+    // finalizer would otherwise start the next one at once, and a refused write would never rest.
+    let changes = reflector::reflector(writer, watcher(resources, watcher::Config::default()))
+        .default_backoff()
+        .applied_objects()
+        .predicate_filter(
+            predicates::generation.combine(predicates::annotations),
+            Default::default(),
+        );
+    Controller::for_stream(changes, reader)
+        .shutdown_on_signal()
+        .run(
+            reconcile::<K>,
+            |_, _, _| Action::requeue(RETRY),
+            Arc::new(Context { client }),
+        )
+        .for_each(|result| async move {
+            if let Err(error) = result {
+                tracing::warn!(%error, "reconcile");
+            }
+        })
+        .await;
+}
+
+enum Outcome {
+    Paused,
+    /// The finalizer is gone, and the resource with it.
+    Released,
+    /// The client is in Keycloak, under this identifier.
+    Synced(String),
+}
+
+#[tracing::instrument(skip_all, fields(
+    kind = %K::kind(&()), namespace = cached.namespace(), name = cached.name_any(),
+    generation = cached.meta().generation
+))]
+async fn reconcile<K: ClientResource>(
+    cached: Arc<K>,
+    context: Arc<Context>,
+) -> Result<Action, kube::Error> {
+    let namespace = cached.namespace().unwrap_or_default();
+    let api = Api::<K>::namespaced(context.client.clone(), &namespace);
+    // Read again: the watched copy can lack the finalizer just added, and the resource's own client
+    // would be refused as someone else's.
+    let Some(mut resource) = api.get_opt(&cached.name_any()).await? else {
+        return Ok(Action::await_change());
+    };
+    if deleted(&resource) && !owned(&resource) {
+        return Ok(Action::await_change());
+    }
+    let outcome = sync(&api, &mut resource, &context.client, &namespace).await;
+    let uuid = match &outcome {
+        Ok(Outcome::Paused) => return Ok(Action::requeue(REQUEUE)),
+        Ok(Outcome::Released) => return Ok(Action::await_change()),
+        Ok(Outcome::Synced(uuid)) => Some(uuid.clone()),
+        Err(error) => {
+            tracing::error!(%error, "cannot reconcile");
+            None
+        }
+    };
+    let status = status(
+        resource.client_status(),
+        resource.meta().generation,
+        uuid,
+        outcome.as_ref().err(),
+        Time(Timestamp::now()),
+    );
+    if resource.client_status() != Some(&status) {
+        let patch = Patch::Merge(json!({ "status": status }));
+        api.patch_status(&resource.name_any(), &PatchParams::default(), &patch)
+            .await?;
+    }
+    Ok(Action::requeue(if outcome.is_ok() {
+        REQUEUE
+    } else {
+        RETRY
+    }))
+}
+
+/// `uuid` is the identifier of a successful pass. A failed one keeps what an earlier one saw.
+fn status(
+    before: Option<&ClientStatus>,
+    generation: Option<i64>,
+    uuid: Option<String>,
+    error: Option<&Error>,
+    now: Time,
+) -> ClientStatus {
+    let mut status = before.cloned().unwrap_or_default();
+    if let Some(uuid) = uuid {
+        status.uuid = Some(uuid);
+        status.observed_generation = generation;
+    }
+    let (errors, message) = match error {
+        Some(error) => (ConditionStatus::True, error.to_string()),
+        None => (ConditionStatus::False, String::new()),
+    };
+    status.conditions = vec![condition(
+        &status.conditions,
+        "HasErrors",
+        errors,
+        message,
+        &now,
+    )];
+    status
+}
+
 fn deleted<K: ClientResource>(resource: &K) -> bool {
     resource.meta().deletion_timestamp.is_some()
 }
 
 fn owned<K: ClientResource>(resource: &K) -> bool {
     resource.finalizers().iter().any(|f| f == K::FINALIZER)
+}
+
+async fn sync<K: ClientResource>(
+    api: &Api<K>,
+    resource: &mut K,
+    client: &Client,
+    namespace: &str,
+) -> Result<Outcome, Error> {
+    let (keycloak, realm) = resource.target();
+    let (keycloak, realm) = (keycloak.to_owned(), realm.to_owned());
+    let id = resource.name_any();
+    let kc = Api::<Keycloak>::namespaced(client.clone(), namespace)
+        .get_opt(&keycloak)
+        .await?;
+    if kc.as_ref().is_some_and(paused) {
+        return Ok(Outcome::Paused);
+    }
+    let secrets = Api::<Secret>::namespaced(client.clone(), namespace);
+    if deleted(resource) {
+        // With no server or no feature there is no one to ask, and the client stays.
+        if let Some(kc) = kc.filter(feature_enabled) {
+            let server = connect(&kc, &secrets).await?;
+            server.delete(&realm, &id).await?;
+        }
+        release(api, resource).await?;
+        return Ok(Outcome::Released);
+    }
+
+    let kc = kc.ok_or_else(|| Error::Missing("Keycloak", keycloak.clone()))?;
+    if !feature_enabled(&kc) {
+        let message = format!("the Keycloak {keycloak} does not enable the feature {FEATURE}");
+        return Err(Error::Client(message));
+    }
+    let desired = resource.desired(&secrets).await?;
+    let server = connect(&kc, &secrets).await?;
+    let uuid = server.find(&realm, &id).await?;
+
+    let version = desired.secret.as_ref().map(|s| s.version.as_str());
+    let step = step_for(resource, uuid.is_some(), version);
+    let (claim_first, release_if_refused) = match step {
+        Step::Refuse => {
+            let message = format!(
+                "the realm already has a client {id} that this resource did not make; set the \
+                 annotation {TAKE_OVER} to \"true\" to take it over"
+            );
+            return Err(Error::Client(message));
+        }
+        // `uuid` is there: only a client that exists is kept.
+        Step::Keep => return Ok(Outcome::Synced(uuid.unwrap_or_default())),
+        Step::Write {
+            claim_first,
+            release_if_refused,
+        } => (claim_first, release_if_refused),
+    };
+    if claim_first {
+        claim(api, resource, None).await?;
+    }
+    let secret = desired.secret.as_ref().map(|s| s.value.as_str());
+    match server.put(&realm, &id, &desired.body, secret).await {
+        Ok(uuid) => {
+            claim(api, resource, Some(version)).await?;
+            Ok(Outcome::Synced(uuid))
+        }
+        Err(error) => {
+            // After any other failure the write may have made the client.
+            if release_if_refused && error.refused() {
+                release(api, resource).await?;
+            }
+            Err(error.into())
+        }
+    }
 }
 
 /// Adds the finalizer and, once the client is written, records the version of its secret.

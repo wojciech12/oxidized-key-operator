@@ -12,3 +12,5 @@ spec:
     passwordSecret: {name: keycloak-db, key: password}
   http: {tlsSecret: keycloak-tls}
   hostname: {hostname: keycloak.example.test}
+  # For client resources: Keycloak's preview Client Admin API.
+  features: {enabled: ['client-admin-api:v2']}

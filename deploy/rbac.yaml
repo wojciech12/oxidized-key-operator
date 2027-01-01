@@ -1,7 +1,7 @@
 # The operator's ServiceAccount, and a Role in the one namespace it runs in and watches. The Role
 # names the objects of a `Keycloak` called `example`, with the Secrets `keycloak-db` and
-# `keycloak-tls`, and of a realm import called `demo-realm`. Other names, or a `Keycloak` that reads
-# other objects, need theirs here.
+# `keycloak-tls`, of a realm import called `demo-realm`, and of a client that reads the Secret
+# `demo-app-client`. Other names, or a `Keycloak` or client that reads other objects, need theirs here.
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: oxidized-key-operator}
@@ -14,12 +14,21 @@ rules:
     resources: [keycloaks, keycloakrealmimports]
     verbs: [get, list, watch]
   - apiGroups: [k8s.keycloak.org]
-    resources: [keycloaks/status, keycloakrealmimports/status]
+    resources: [keycloaks/status, keycloakrealmimports/status, keycloakoidcclients/status]
     verbs: [patch]
+  # `patch` for the finalizer and the annotation of a client resource.
+  - apiGroups: [k8s.keycloak.org]
+    resources: [keycloakoidcclients]
+    verbs: [get, list, watch, patch]
   # No `list` or `watch`: the operator reads only what is named here.
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [example-initial-admin, example-secret-hash-key, keycloak-db, keycloak-tls]
+    verbs: [get]
+  # The account the operator signs in with for client resources, and the client secrets.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [example-admin, demo-app-client]
     verbs: [get]
   # `resourceNames` cannot limit `create`, so those rules name none. ConfigMaps need a `get` rule
   # like the one for Secrets once a Keycloak refers to one.
