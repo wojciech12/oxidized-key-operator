@@ -1210,10 +1210,16 @@ dependencies = [
 name = "oxidized-key-operator"
 version = "0.1.1"
 dependencies = [
+ "form_urlencoded",
  "futures",
  "hegeltest",
+ "http",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
  "k8s-openapi",
  "kube",
+ "rustls",
  "schemars",
  "serde",
  "serde-saphyr 3.2.0",
@@ -1996,6 +2002,7 @@ version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

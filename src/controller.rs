@@ -1,5 +1,6 @@
 //! The live loop: writes the objects of each `Keycloak` in one namespace and reports how they are.
 
+mod admin_api;
 mod realm_import;
 
 use std::collections::BTreeMap;
