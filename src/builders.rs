@@ -259,6 +259,22 @@ fn application_port(spec: &KeycloakSpec) -> (&'static str, i32) {
     }
 }
 
+/// Where the server answers inside the cluster, under `relative_path`, and with TLS the name of the
+/// Secret whose certificate it shows.
+pub(crate) fn server_address<'a>(
+    kc: &'a Keycloak,
+    relative_path: &str,
+) -> (String, Option<&'a str>) {
+    let (scheme, port) = application_port(&kc.spec);
+    let service = service_name(&kc.name_any());
+    let namespace = kc.namespace().unwrap_or_default();
+    let path = relative_path.trim_matches('/');
+    let slash = if path.is_empty() { "" } else { "/" };
+    let url = format!("{scheme}://{service}.{namespace}.svc:{port}{slash}{path}");
+    let secret = kc.spec.http.as_ref().and_then(|h| h.tls_secret.as_deref());
+    (url, secret.filter(|_| tls_configured(&kc.spec)))
+}
+
 /// The host of a `hostname` written as a URL; any other text is used as it is.
 fn host_of(hostname: &str) -> &str {
     let Some((scheme, rest)) = hostname.split_once("://") else {
@@ -339,6 +355,25 @@ mod tests {
         let mut kc = Keycloak::new("example", typed(spec));
         kc.metadata.namespace = Some("sso".into());
         kc
+    }
+
+    // Intent: the plan, sign in through the Keycloak's own Service, port and http-relative-path.
+    #[test]
+    fn the_server_is_reached_through_its_service() {
+        let http = "http://example-service.sso.svc:8080";
+        let https = "https://example-service.sso.svc:8443";
+        let tls = "{http: {tlsSecret: tls}}";
+        let cases = [
+            ("{}", "", http.to_owned(), None),
+            ("{http: {tlsSecret: ' '}}", "/", http.to_owned(), None),
+            ("{}", "/auth/", format!("{http}/auth"), None),
+            (tls, "", https.to_owned(), Some("tls")),
+            (tls, "a/b", format!("{https}/a/b"), Some("tls")),
+        ];
+        for (spec, path, url, secret) in cases {
+            let kc = keycloak(spec);
+            assert_eq!(server_address(&kc, path), (url, secret), "{spec} {path}");
+        }
     }
 
     const TLS: &str = "

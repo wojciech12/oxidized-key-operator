@@ -22,8 +22,6 @@ cleanup() {
     kubectl get keycloak,keycloakoidcclient,pods -o yaml || true
     kubectl logs deployment/oxidized-key-operator --tail=200 || true
   fi
-  # Before the server, which the operator needs to delete their clients.
-  kubectl delete keycloakoidcclient --all --timeout=60s >/dev/null 2>&1 || true
   [ -z "$FORWARD" ] || kill "$FORWARD" 2>/dev/null || true
   rm -rf "$WORK"
 }
@@ -49,7 +47,10 @@ written() {
   [ "$(has_errors "$1")" = False ] \
     && [ "$(field "$1" '{.status.observedGeneration}')" = "$(field "$1" '{.metadata.generation}')" ]
 }
-gone() { ! kubectl get keycloakoidcclient "$1" >/dev/null 2>&1; }
+gone() {
+  local found
+  found=$(kubectl get keycloakoidcclient "$1" --ignore-not-found -o name) && [ -z "$found" ]
+}
 # What the resources showed while they existed, for the search for secrets at the end.
 keep() { kubectl get keycloakoidcclient -o yaml >>"$WORK/shown"; }
 done_writing() { wait_for 180 written "$1"; keep; }
@@ -140,7 +141,9 @@ echo "create: a client Secret without its label is refused, then the client is m
 client_secret "$FIRST_SECRET"
 resource demo-app demo | kubectl apply -f -
 refused demo-app "with the label operator.keycloak.org/kind"
-[ -z "$(client demo demo-app)" ] || fail "a client was made from an unlabeled Secret"
+# What must be absent is read into a variable first: inside `[ -z "$(...)" ]` a failed read passes.
+found=$(client demo demo-app)
+[ -z "$found" ] || fail "a client was made from an unlabeled Secret"
 kubectl label secret demo-app-client operator.keycloak.org/kind=KeycloakOIDCClient
 done_writing demo-app
 [ "$(of demo-app .id)" = "$(field demo-app '{.status.uuid}')" ] || fail "the uuid differs"
@@ -173,7 +176,8 @@ admin POST /demo/clients '{"clientId":"theirs","description":"made by hand"}'
 resource theirs demo | kubectl apply -f -
 refused theirs take-over
 [ "$(of theirs .description)" = "made by hand" ] || fail "the refused client changed"
-[ -z "$(field theirs '{.metadata.finalizers}')" ] || fail "a refused resource claims the client"
+found=$(field theirs '{.metadata.finalizers}')
+[ -z "$found" ] || fail "a refused resource claims the client"
 kubectl annotate keycloakoidcclient theirs operator.keycloak.org/take-over=true
 done_writing theirs
 [ "$(of theirs '.redirectUris[]')" = "$REDIRECT" ] || fail "the client was not taken over"
@@ -193,16 +197,20 @@ no "$(resource demo-app other)" "realm is immutable"
 echo "narrow account: another realm is out of reach"
 resource elsewhere other | kubectl apply -f -
 refused elsewhere 403
-[ -z "$(client other elsewhere)" ] || fail "a client was made in a realm the account cannot manage"
-[ -z "$(field elsewhere '{.metadata.finalizers}')" ] || fail "a resource claims a client out of reach"
+found=$(client other elsewhere)
+[ -z "$found" ] || fail "a client was made in a realm the account cannot manage"
+found=$(field elsewhere '{.metadata.finalizers}')
+[ -z "$found" ] || fail "a resource claims a client out of reach"
 
 # The account may not give a service account its roles, so Keycloak refuses this first write.
 echo "refused write: no claim and no client are left, and it is retried slowly"
 resource with-account demo "$REDIRECT" SERVICE_ACCOUNT | kubectl apply -f -
 refused with-account 403
 sleep 30
-[ -z "$(client demo with-account)" ] || fail "the refused client was made"
-[ -z "$(field with-account '{.metadata.finalizers}')" ] || fail "a refused write kept the claim"
+found=$(client demo with-account)
+[ -z "$found" ] || fail "the refused client was made"
+found=$(field with-account '{.metadata.finalizers}')
+[ -z "$found" ] || fail "a refused write kept the claim"
 passes=$(kubectl logs deployment/oxidized-key-operator | grep 'cannot reconcile' | grep -c 'name="\?with-account' || true)
 ((passes >= 2 && passes <= 8)) || fail "$passes passes in about 40 s"
 kubectl delete keycloakoidcclient elsewhere with-account --timeout=60s
@@ -223,7 +231,8 @@ refused demo-app 403
 exists demo-app || fail "the client is gone"
 admin POST "$mappings" "[$role]"
 wait_for 90 gone demo-app
-exists demo-app && fail "the client outlived its resource"
+found=$(client demo demo-app)
+[ -z "$found" ] || fail "the client outlived its resource"
 
 echo "feature off: the resource goes and its client stays"
 kubectl patch keycloak example --type merge -p '{"spec":{"features":{"enabled":null}}}'

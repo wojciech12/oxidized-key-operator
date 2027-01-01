@@ -353,15 +353,14 @@ mod tests {
         let decoded: Value = serde_json::from_str(&answer).unwrap_or_default();
         tc.assume(!decoded.to_string().contains("S3CRET"));
 
-        let text = shown(&answer, ["S3CRET", ""].into_iter());
+        // A value longer than the answer cannot be in it.
+        let longer = format!("{answer}x");
+        let text = shown(&answer, ["S3CRET", "", &longer].into_iter());
 
-        let start: String = answer.chars().take(300).collect();
-        let expected = if answer.is_empty() {
-            String::new()
-        } else {
-            format!(": {start}")
-        };
-        assert_eq!(text, expected);
+        assert_eq!(text.is_empty(), answer.is_empty(), "{text}");
+        let start = text.strip_prefix(": ").unwrap_or_default();
+        assert!(answer.starts_with(start), "{text}");
+        assert_eq!(start.chars().count(), answer.chars().count().min(300));
     }
 
     // Intent: the plan, realm names are printable ASCII and reach Keycloak as one path segment.

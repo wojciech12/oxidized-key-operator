@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use super::admin_api::AdminApi;
 use super::{Context, Error, REQUEUE, RETRY, condition, found, paused, realm_import};
+use crate::builders::server_address;
 use crate::crd::client::ClientStatus;
 use crate::crd::{ConditionStatus, Keycloak};
 use crate::options::build_env;
@@ -153,7 +154,7 @@ enum Outcome {
 }
 
 #[tracing::instrument(skip_all, fields(
-    kind = %K::kind(&()), namespace = cached.namespace(), name = cached.name_any(),
+    namespace = cached.namespace(), name = cached.name_any(),
     generation = cached.meta().generation
 ))]
 async fn reconcile<K: ClientResource>(
@@ -352,7 +353,8 @@ async fn patch_metadata<K: ClientResource>(
 
 fn feature_enabled(kc: &Keycloak) -> bool {
     kc.spec.features.as_ref().is_some_and(|features| {
-        !features.disabled.iter().any(|f| f == FEATURE)
+        // Keycloak refuses to start with a versioned name here.
+        !features.disabled.iter().any(|f| f == "client-admin-api")
             && features
                 .enabled
                 .iter()
@@ -373,7 +375,6 @@ async fn connect(kc: &Keycloak, secrets: &Api<Secret>) -> Result<AdminApi, Error
             "waiting for Keycloak {name} to be Ready"
         )));
     }
-    let namespace = kc.namespace().unwrap_or_default();
     let (mut path, mut private) = (String::new(), Vec::new());
     let option = build_env(&kc.spec, [], [])?
         .into_iter()
@@ -395,9 +396,8 @@ async fn connect(kc: &Keycloak, secrets: &Api<Secret>) -> Result<AdminApi, Error
             None => path = value.unwrap_or_default(),
         }
     }
-    let tls = kc.spec.http.as_ref().and_then(|h| h.tls_secret.as_deref());
-    let tls = tls.filter(|secret| !secret.is_empty());
-    let (scheme, port, certificate) = match tls {
+    let (url, tls_secret) = server_address(kc, &path);
+    let certificate = match tls_secret {
         Some(secret) => {
             let pem = secret_text(secrets, secret, "tls.crt").await?;
             let certificate = CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|_| {
@@ -405,13 +405,10 @@ async fn connect(kc: &Keycloak, secrets: &Api<Secret>) -> Result<AdminApi, Error
                     "the Secret {secret} holds no certificate in tls.crt"
                 ))
             })?;
-            ("https", 8443, Some(certificate))
+            Some(certificate)
         }
-        None => ("http", 8080, None),
+        None => None,
     };
-    let path = path.trim_matches('/');
-    let slash = if path.is_empty() { "" } else { "/" };
-    let url = format!("{scheme}://{name}-service.{namespace}.svc:{port}{slash}{path}");
 
     let account = format!("{name}-admin");
     let client_id = secret_text(secrets, &account, "client-id").await?;
@@ -493,11 +490,67 @@ mod tests {
             } => {
                 assert!(!exists || owned || take_over, "someone else's is written");
                 assert!(!(exists && owned && current), "a hand edit is overwritten");
-                // Before the first write of a new client, and never on one that is there.
-                assert_eq!(claim_first, !exists && !owned);
-                // Never for a client that is there, nor for one the resource wrote and owns.
-                assert_eq!(release_if_refused, !exists && !(owned && written));
+                assert!(!(claim_first && exists), "claimed before written");
+                assert!(!(release_if_refused && exists), "a client loses its claim");
             }
+        }
+    }
+
+    // Intent: the plan, the finalizer goes on before the first PUT of a new client, and back when
+    // nothing of the resource is in Keycloak.
+    #[test]
+    fn the_claim_is_taken_and_given_back_by_case() {
+        // exists, owned, take_over, written, current; then claim_first, release_if_refused.
+        let cases = [
+            (
+                "new client",
+                [false, false, false, false, false],
+                [true, true],
+            ),
+            (
+                "new client, take-over asked",
+                [false, false, true, false, false],
+                [true, true],
+            ),
+            (
+                "finalizer removed, client gone",
+                [false, false, false, true, false],
+                [true, true],
+            ),
+            (
+                "crash after the claim",
+                [false, true, false, false, false],
+                [false, true],
+            ),
+            (
+                "client deleted by hand",
+                [false, true, false, true, false],
+                [false, false],
+            ),
+            (
+                "client deleted by hand, unchanged",
+                [false, true, false, true, true],
+                [false, false],
+            ),
+            (
+                "take-over",
+                [true, false, true, false, false],
+                [false, false],
+            ),
+            (
+                "own client, changed resource",
+                [true, true, false, true, false],
+                [false, false],
+            ),
+        ];
+        for (name, [exists, owned, take_over, written, current], flags) in cases {
+            let [claim_first, release_if_refused] = flags;
+            let expected = Step::Write {
+                claim_first,
+                release_if_refused,
+            };
+            let step = next_step(exists, owned, take_over, written, current);
+            assert_eq!(step, expected, "{name}");
         }
     }
 
@@ -574,7 +627,7 @@ mod tests {
             ("{features: {enabled: ['client-admin-api:v2']}}", true),
             ("{features: {enabled: [preview]}}", true),
             (
-                "{features: {enabled: [preview], disabled: ['client-admin-api:v2']}}",
+                "{features: {enabled: [preview], disabled: [client-admin-api]}}",
                 false,
             ),
         ];
