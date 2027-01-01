@@ -46,5 +46,9 @@ operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakClient
 operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakOIDCClient.java crd
 operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakOIDCClientRepresentation.java crd
 operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakOIDCClientSpec.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakSAMLClient.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakSAMLClientRepresentation.java crd
+operator/src/main/java/org/keycloak/operator/crds/v2alpha1/client/KeycloakSAMLClientSpec.java crd
 operator/src/main/java/org/keycloak/operator/controllers/KeycloakClientBaseController.java controller
 operator/src/main/java/org/keycloak/operator/controllers/KeycloakOIDCClientController.java controller
+operator/src/main/java/org/keycloak/operator/controllers/KeycloakSAMLClientController.java controller

@@ -14,11 +14,11 @@ rules:
     resources: [keycloaks, keycloakrealmimports]
     verbs: [get, list, watch]
   - apiGroups: [k8s.keycloak.org]
-    resources: [keycloaks/status, keycloakrealmimports/status, keycloakoidcclients/status]
+    resources: [keycloaks/status, keycloakrealmimports/status, keycloakoidcclients/status, keycloaksamlclients/status]
     verbs: [patch]
   # `patch` for the finalizer and the annotation of a client resource.
   - apiGroups: [k8s.keycloak.org]
-    resources: [keycloakoidcclients]
+    resources: [keycloakoidcclients, keycloaksamlclients]
     verbs: [get, list, watch, patch]
   # No `list` or `watch`: the operator reads only what is named here.
   - apiGroups: [""]

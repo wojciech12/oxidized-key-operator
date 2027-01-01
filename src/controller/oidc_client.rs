@@ -7,13 +7,15 @@ use kube::{Resource, ResourceExt};
 use super::Error;
 use super::client::{ClientResource, Desired, client_secret};
 use crate::builders::build_oidc_client;
-use crate::crd::client::{ClientStatus, KeycloakOIDCClient};
+use crate::crd::client::{ClientStatus, ClientTarget, KeycloakOIDCClient};
 
 impl ClientResource for KeycloakOIDCClient {
     const FINALIZER: &'static str = "keycloakoidcclients.k8s.keycloak.org/finalizer";
 
-    fn target(&self) -> (&str, &str) {
-        (&self.spec.keycloak_cr_name, &self.spec.realm)
+    const PROTOCOL: &'static str = "openid-connect";
+
+    fn target(&self) -> &ClientTarget {
+        &self.spec.target
     }
 
     fn client_status(&self) -> Option<&ClientStatus> {

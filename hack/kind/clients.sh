@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the operator and a real Keycloak on a kind cluster, installed from `deploy/`, and checks what
-# becomes of `KeycloakOIDCClient` resources. It reads Keycloak through its Admin REST API, which the
+# becomes of `KeycloakOIDCClient` and `KeycloakSAMLClient` resources. It reads Keycloak through its Admin REST API, which the
 # operator does not use. Run it from the repository root on a fresh cluster, which must be the
 # current kubectl context. ENGINE and CLUSTER are as in `ci.sh`.
 set -euo pipefail
@@ -19,7 +19,7 @@ FORWARD=
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ]; then
-    kubectl get keycloak,keycloakoidcclient,pods -o yaml || true
+    kubectl get keycloak,keycloakoidcclient,keycloaksamlclient,pods -o yaml || true
     kubectl logs deployment/oxidized-key-operator --tail=200 || true
   fi
   [ -z "$FORWARD" ] || kill "$FORWARD" 2>/dev/null || true
@@ -38,7 +38,9 @@ wait_for() {
   done
 }
 
-field() { kubectl get keycloakoidcclient "$1" -o jsonpath="$2"; }
+# A resource is named as kubectl does, KIND/NAME; a name alone is a KeycloakOIDCClient.
+ref() { [[ "$1" == */* ]] && echo "$1" || echo "keycloakoidcclient/$1"; }
+field() { kubectl get "$(ref "$1")" -o jsonpath="$2"; }
 has_errors() { field "$1" '{.status.conditions[?(@.type=="HasErrors")].status}'; }
 problem() { field "$1" '{.status.conditions[?(@.type=="HasErrors")].message}'; }
 says() { [[ "$(problem "$1")" == *"$2"* ]]; }
@@ -49,10 +51,10 @@ written() {
 }
 gone() {
   local found
-  found=$(kubectl get keycloakoidcclient "$1" --ignore-not-found -o name) && [ -z "$found" ]
+  found=$(kubectl get "$(ref "$1")" --ignore-not-found -o name) && [ -z "$found" ]
 }
 # What the resources showed while they existed, for the search for secrets at the end.
-keep() { kubectl get keycloakoidcclient -o yaml >>"$WORK/shown"; }
+keep() { kubectl get keycloakoidcclient,keycloaksamlclient -o yaml >>"$WORK/shown"; }
 done_writing() { wait_for 180 written "$1"; keep; }
 refused() { wait_for 90 says "$1" "$2"; keep; }
 
@@ -101,6 +103,17 @@ spec:
       secretRef: {name: demo-app-client, key: client-secret}
 YAML
 }
+saml() { # NAME REALM [CLIENT_FIELDS]
+  cat <<YAML
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakSAMLClient
+metadata: {name: $1}
+spec:
+  keycloakCRName: example
+  realm: "$2"
+  client: {enabled: true${3:+, $3}}
+YAML
+}
 client_secret() {
   kubectl create secret generic demo-app-client --from-literal=client-secret="$1" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -112,7 +125,7 @@ $ENGINE save -o "$WORK/image.tar" "$OPERATOR"
 kind load image-archive --name "$CLUSTER" "$WORK/image.tar"
 kubectl apply -f deploy/
 kubectl wait --for=condition=Established crd/keycloaks.k8s.keycloak.org \
-  crd/keycloakoidcclients.k8s.keycloak.org --timeout=60s
+  crd/keycloakoidcclients.k8s.keycloak.org crd/keycloaksamlclients.k8s.keycloak.org --timeout=60s
 kubectl create secret generic keycloak-db \
   --from-literal=username=keycloak --from-literal=password="$(openssl rand -hex 16)"
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=keycloak.example.test \
@@ -215,6 +228,94 @@ found=$(field with-account '{.metadata.finalizers}')
 passes=$(kubectl logs deployment/oxidized-key-operator | grep 'cannot reconcile' | grep -c 'name="\?with-account' || true)
 ((passes >= 2 && passes <= 8)) || fail "$passes passes in about 40 s"
 kubectl delete keycloakoidcclient elsewhere with-account --timeout=60s
+
+echo "saml: every field is written, and a hand edit stays until the resource changes"
+wiki() { # REDIRECT
+  saml wiki demo "displayName: Wiki, description: The wiki, appUrl: 'https://wiki.example.test',
+    redirectUris: ['$1'], roles: [reader], nameIdFormat: persistent, forceNameIdFormat: true,
+    includeAuthnStatement: false, signDocuments: false, signAssertions: true,
+    clientSignatureRequired: false, forcePostBinding: false, frontChannelLogout: false,
+    signatureAlgorithm: RSA_SHA512, allowEcpFlow: true,
+    signatureCanonicalizationMethod: 'http://www.w3.org/2001/10/xml-exc-c14n#WithComments'"
+}
+wiki "$REDIRECT" | kubectl apply -f -
+done_writing keycloaksamlclient/wiki
+[ "$(of wiki .id)" = "$(field keycloaksamlclient/wiki '{.status.uuid}')" ] || fail "the uuid differs"
+[ "$(field keycloaksamlclient/wiki '{.metadata.finalizers[0]}')" = keycloaksamlclients.k8s.keycloak.org/finalizer ] \
+  || fail "no finalizer"
+client demo wiki | jq -e --arg redirect "$REDIRECT" '
+  .protocol == "saml" and .enabled and .name == "Wiki" and .description == "The wiki"
+  and .baseUrl == "https://wiki.example.test" and .redirectUris == [$redirect]
+  and .frontchannelLogout == false
+  and (.attributes | .saml_name_id_format == "persistent" and .saml_force_name_id_format == "true"
+    and ."saml.authnstatement" == "false" and ."saml.server.signature" == "false"
+    and ."saml.assertion.signature" == "true" and ."saml.client.signature" == "false"
+    and ."saml.force.post.binding" == "false" and ."saml.signature.algorithm" == "RSA_SHA512"
+    and .saml_signature_canonicalization_method == "http://www.w3.org/2001/10/xml-exc-c14n#WithComments"
+    and ."saml.allow.ecp.flow" == "true")' >/dev/null || fail "the fields differ: $(client demo wiki)"
+admin GET "/demo/clients/$(of wiki .id)/roles" | jq -e 'any(.name == "reader")' >/dev/null \
+  || fail "the role is missing"
+edited=$(client demo wiki | jq -c '.description = "edited by hand"')
+admin PUT "/demo/clients/$(jq -r .id <<<"$edited")" "$edited"
+sleep "$REREAD"
+[ "$(of wiki .description)" = "edited by hand" ] || fail "the hand edit is gone"
+wiki https://app.example.test/changed | kubectl apply -f -
+done_writing keycloaksamlclient/wiki
+[ "$(of wiki .description)" = "The wiki" ] || fail "the change did not write the description"
+[ "$(of wiki '.redirectUris[]')" = https://app.example.test/changed ] || fail "the change is not there"
+
+echo "saml: a change keeps the server's unset single values and empties an unset list"
+saml bare demo "redirectUris: ['$REDIRECT'], roles: [reader]" | kubectl apply -f -
+done_writing keycloaksamlclient/bare
+# What Keycloak gave: its defaults and a certificate and key that it made.
+given=$(of bare '.attributes' | jq -cS .)
+jq -e '."saml.client.signature" == "true" and ."saml.server.signature" == "true"
+  and (."saml.signing.certificate" | length > 0)' <<<"$given" >/dev/null || fail "the defaults are: $given"
+saml bare demo "description: Bare" | kubectl apply -f -
+done_writing keycloaksamlclient/bare
+[ "$(of bare .description)" = Bare ] || fail "the change is not there"
+[ "$(of bare '.attributes' | jq -cS .)" = "$given" ] || fail "the change lost values: $(of bare .attributes)"
+[ "$(of bare '.redirectUris | length')" = 0 ] || fail "the unset list is not empty"
+
+echo "saml: someone else's client is refused until asked; the other protocol's stays"
+admin POST /demo/clients '{"clientId":"their-saml","protocol":"saml","description":"made by hand"}'
+saml their-saml demo "description: Ours" | kubectl apply -f -
+refused keycloaksamlclient/their-saml take-over
+[ "$(of their-saml .description)" = "made by hand" ] || fail "the refused client changed"
+kubectl annotate keycloaksamlclient their-saml operator.keycloak.org/take-over=true
+done_writing keycloaksamlclient/their-saml
+[ "$(of their-saml .description)" = Ours ] || fail "the client was not taken over"
+saml demo-app demo | kubectl apply -f -
+refused keycloaksamlclient/demo-app take-over
+kubectl annotate keycloaksamlclient demo-app operator.keycloak.org/take-over=true
+refused keycloaksamlclient/demo-app protocol
+kubectl delete keycloaksamlclient demo-app --timeout=120s
+[ "$(of demo-app .protocol)" = openid-connect ] || fail "the OIDC client is gone or changed"
+no "$(saml in-master master)" "realm master is not allowed"
+no "$(saml admin-cli demo)" "ID of a client built into Keycloak"
+no "$(saml wiki other)" "realm is immutable"
+
+# Each resource owns its client, which is then replaced by hand with one of the other protocol.
+echo "saml: deleting a resource of either kind spares a client of the other protocol"
+resource swapped demo | kubectl apply -f -
+done_writing swapped
+kubectl annotate keycloak example operator.keycloak.org/pause=true
+sleep 5
+admin DELETE "/demo/clients/$(of swapped .id)"
+admin POST /demo/clients '{"clientId":"swapped","protocol":"saml"}'
+admin DELETE "/demo/clients/$(of wiki .id)"
+admin POST /demo/clients '{"clientId":"wiki","protocol":"openid-connect"}'
+kubectl delete keycloakoidcclient/swapped keycloaksamlclient/wiki --wait=false
+kubectl annotate keycloak example operator.keycloak.org/pause-
+wait_for 120 gone swapped
+wait_for 120 gone keycloaksamlclient/wiki
+[ "$(of swapped .protocol)" = saml ] || fail "an OIDC resource deleted a SAML client"
+[ "$(of wiki .protocol)" = openid-connect ] || fail "a SAML resource deleted an OIDC client"
+
+echo "saml: the client goes with its resource"
+kubectl delete keycloaksamlclient bare their-saml --timeout=120s
+found=$(client demo bare)$(client demo their-saml)
+[ -z "$found" ] || fail "a client outlived its resource"
 
 echo "pause: a change waits while the Keycloak is paused"
 kubectl annotate keycloak example operator.keycloak.org/pause=true

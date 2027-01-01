@@ -4,10 +4,12 @@
 
 mod oidc_client;
 mod realm_import;
+mod saml_client;
 mod statefulset;
 
 pub use oidc_client::build_oidc_client;
 pub use realm_import::{build_import_job, build_realm_secret};
+pub use saml_client::{build_saml_client, keep_unset};
 pub use statefulset::{Hashes, build_statefulset, config_map_hash, secret_hash};
 pub(crate) use statefulset::{MIGRATING, RECREATE, UPDATE_REASON};
 

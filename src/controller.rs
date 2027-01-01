@@ -4,6 +4,7 @@ mod admin_api;
 mod client;
 mod oidc_client;
 mod realm_import;
+mod saml_client;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -29,7 +30,7 @@ use crate::builders::{
     Hashes, MIGRATING, RECREATE, UPDATE_REASON, build_admin_secret, build_hash_key, build_ingress,
     build_network_policy, build_services, build_statefulset, config_map_hash, secret_hash,
 };
-use crate::crd::client::KeycloakOIDCClient;
+use crate::crd::client::{KeycloakOIDCClient, KeycloakSAMLClient};
 use crate::crd::{Condition, ConditionStatus, Keycloak, KeycloakStatus};
 use crate::options::ConfigError;
 
@@ -74,7 +75,8 @@ pub async fn run(client: Client) {
     tokio::join!(
         run_keycloaks(client.clone()),
         realm_import::run(client.clone()),
-        client::run::<KeycloakOIDCClient>(client),
+        client::run::<KeycloakOIDCClient>(client.clone()),
+        client::run::<KeycloakSAMLClient>(client),
     );
 }
 
