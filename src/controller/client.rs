@@ -464,3 +464,123 @@ pub(super) async fn client_secret(
         Err(Error::Client(missing))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    use super::*;
+    use crate::crd::client::KeycloakOIDCClient;
+
+    // Intent: the plan's answers: a client the resource does not own is refused unless the
+    // take-over annotation asks for it; a change made by hand stays until the resource or its secret
+    // changes; a missing client is made again; the claim goes back only when nothing of the resource
+    // is in Keycloak.
+    #[hegel::test(test_cases = 200)]
+    fn ownership_and_drift_follow_the_answers(tc: TestCase) {
+        let [exists, owned, take_over, written, current] =
+            [(); 5].map(|()| tc.draw(gs::booleans()));
+
+        let step = next_step(exists, owned, take_over, written, current);
+
+        match step {
+            Step::Refuse => assert!(exists && !owned && !take_over),
+            Step::Keep => assert!(exists && owned && current),
+            Step::Write {
+                claim_first,
+                release_if_refused,
+            } => {
+                assert!(!exists || owned || take_over, "someone else's is written");
+                assert!(!(exists && owned && current), "a hand edit is overwritten");
+                // Before the first write of a new client, and never on one that is there.
+                assert_eq!(claim_first, !exists && !owned);
+                // Never for a client that is there, nor for one the resource wrote and owns.
+                assert_eq!(release_if_refused, !exists && !(owned && written));
+            }
+        }
+    }
+
+    // Intent: the plan, PUT on a new generation or a changed secret, and only then; take-over by
+    // the annotation `true`.
+    #[hegel::test(test_cases = 500)]
+    fn a_resource_is_written_again_when_it_or_its_secret_changed(tc: TestCase) {
+        let generation = || tc.draw(gs::integers::<i64>().min_value(1).max_value(3));
+        let version = || tc.draw(gs::optional(gs::sampled_from(vec!["812", "977"])));
+        let (now, observed) = (generation(), tc.draw(gs::booleans()).then(generation));
+        let (recorded, actual) = (version(), version());
+        let take_over = tc.draw(gs::optional(gs::sampled_from(vec![
+            "true", "True", "false", "",
+        ])));
+        let (exists, owned) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+
+        let spec = "{keycloakCRName: example, realm: demo, client: {}}";
+        let mut resource =
+            KeycloakOIDCClient::new("demo-app", serde_saphyr::from_str(spec).unwrap());
+        resource.metadata.generation = Some(now);
+        resource.metadata.finalizers =
+            owned.then(|| vec!["keycloakoidcclients.k8s.keycloak.org/finalizer".into()]);
+        resource.metadata.annotations = Some(
+            [(SECRET_VERSION, recorded), (TAKE_OVER, take_over)]
+                .into_iter()
+                .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+                .collect(),
+        );
+        resource.status = observed.map(|observed_generation| ClientStatus {
+            observed_generation: Some(observed_generation),
+            ..Default::default()
+        });
+
+        let step = step_for(&resource, exists, actual);
+
+        let takes_over = matches!(take_over, Some("true" | "True"));
+        let unchanged = observed == Some(now) && recorded == actual;
+        assert_eq!(step == Step::Refuse, exists && !owned && !takes_over);
+        assert_eq!(step == Step::Keep, exists && owned && unchanged);
+    }
+
+    // Intent: the plan, status `uuid`, `observedGeneration` only of a success, and `HasErrors`.
+    #[test]
+    fn a_failed_pass_keeps_what_the_last_success_saw() {
+        let at = |second| Time(Timestamp::from_second(second).unwrap());
+        let first = status(None, Some(1), Some("6f1c".into()), None, at(100));
+        assert_eq!(first.uuid.as_deref(), Some("6f1c"));
+        assert_eq!(first.observed_generation, Some(1));
+        assert_eq!(first.conditions[0].status, ConditionStatus::False);
+
+        let error = Error::Client("the Secret demo-app-client has no key client-secret".into());
+        let failed = status(Some(&first), Some(2), None, Some(&error), at(200));
+        assert_eq!(failed.uuid.as_deref(), Some("6f1c"));
+        assert_eq!(failed.observed_generation, Some(1));
+        assert_eq!(failed.conditions[0].r#type, "HasErrors");
+        assert_eq!(failed.conditions[0].status, ConditionStatus::True);
+        assert_eq!(
+            failed.conditions[0].message,
+            "the Secret demo-app-client has no key client-secret"
+        );
+        // An equal status is not written again.
+        assert_eq!(
+            status(Some(&failed), Some(2), None, Some(&error), at(300)),
+            failed
+        );
+    }
+
+    // Intent: the plan, feature `client-admin-api:v2` or `preview` is required.
+    #[test]
+    fn the_feature_is_asked_for_by_name_or_by_preview() {
+        let cases = [
+            ("{}", false),
+            ("{features: {enabled: [token-exchange]}}", false),
+            ("{features: {enabled: ['client-admin-api:v2']}}", true),
+            ("{features: {enabled: [preview]}}", true),
+            (
+                "{features: {enabled: [preview], disabled: ['client-admin-api:v2']}}",
+                false,
+            ),
+        ];
+        for (spec, expected) in cases {
+            let kc = Keycloak::new("example", serde_saphyr::from_str(spec).unwrap());
+            assert_eq!(feature_enabled(&kc), expected, "{spec}");
+        }
+    }
+}
